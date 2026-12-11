@@ -1,0 +1,121 @@
+[project]
+name = "surrealdb-research"
+version = "0.1.0"
+description = "Reproducible application-style workloads comparing PostgreSQL and SurrealDB"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.14"
+dependencies = [
+  "annotated-types>=0.8.0",
+  "psycopg[binary]>=3.3.9",
+  "surrealdb==3.0.0",
+]
+
+[project.scripts]
+surrealdb-research = "surrealdb_research.cli:main"
+
+[dependency-groups]
+dev = [
+  "covdefaults>=2.3.0",
+  "faker>=40.63.0",
+  "hypothesis>=6.170.26",
+  "mypy>=2.4.1",
+  "pytest>=9.2.0",
+  "pytest-asyncio>=1.5.0",
+  "pytest-cov>=7.1.0",
+  "pytest-timeout>=2.4.0",
+  "ruff>=0.15.0",
+  "slotscheck>=0.21.0",
+  "websockets>=17.4",
+]
+
+[build-system]
+requires = ["uv_build>=0.9.0,<1.0.0"]
+build-backend = "uv_build"
+
+[tool.pytest]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+timeout = "300"
+addopts = ["--strict-markers"]
+markers = ["database: needs the Compose database services"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+preview = true
+select = ["ALL"]
+ignore = [
+  "missing-trailing-comma",
+  "missing-copyright-notice",
+  "D",
+  "single-line-implicit-string-concatenation",
+  "too-many-arguments",
+  "too-many-positional-arguments",
+  "magic-value-comparison",
+  "assert",
+  "suspicious-non-cryptographic-random-usage",
+  "hardcoded-sql-expression",
+  "print",
+  "typing-only-first-party-import",
+  "typing-only-third-party-import",
+  "typing-only-standard-library-import",
+  "suspicious-subprocess-import",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+  "ANN",
+  "unused-method-argument",
+  "implicit-namespace-package",
+  "private-member-access",
+  "no-self-use",
+]
+"reproductions/**" = [
+  "any-type",
+  "blind-except",
+  "complex-structure",
+  "line-too-long",
+  "f-string-in-exception",
+  "boolean-type-hint-positional-argument",
+  "implicit-namespace-package",
+  "too-many-statements",
+  "too-many-locals",
+  "too-many-nested-blocks",
+  "collection-literal-concatenation",
+  "raise-vanilla-args",
+]
+
+"scripts/**" = [
+  "implicit-namespace-package",
+  "import-private-name",
+  "private-member-access",
+  "f-string-in-exception",
+  "raise-vanilla-args",
+]
+
+[tool.coverage.run]
+plugins = ["covdefaults"]
+source = ["surrealdb_research"]
+
+[tool.mypy]
+strict = true
+warn_unreachable = true
+files = ["src"]
+
+[tool.slotscheck]
+require-subclass = true
+
+[tool.vulture]
+paths = ["src", "tests", ".vulture_whitelist"]
+
+[tool.ruff-extra-rules]
+fix = true
+extend-select = ["unused-pytriage"]
+hooks = ["ruff-extra-rules", "ruff-extra-rules-ty"]
+[tool.ruff-extra-rules.meaningless-vars]
+level = "aggressive"
+[tool.ruff-extra-rules.redundant-assignment]
+level = "aggressive"

@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+results/
+
+# Node.js
+node_modules/
+# lychee
+.lycheecache

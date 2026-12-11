@@ -1,0 +1,12 @@
+{
+  "name": "surrealdb-research",
+  "private": true,
+  "devDependencies": {
+    "markdownlint-cli2": "^0.24.2",
+    "prettier": "3.10.2"
+  },
+  "scripts": {
+    "format": "prettier --write --cache --log-level warn . && markdownlint-cli2 --fix",
+    "format:check": "prettier --check --cache . && markdownlint-cli2"
+  }
+}
