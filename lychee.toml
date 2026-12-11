@@ -1,0 +1,10 @@
+verbose = "info"
+mode = "plain"
+max_redirects = 1
+method = "head"
+cache = true
+max_cache_age = "21d"
+# Access controls, rate limits and transient server errors do not mean that a page is gone.
+accept = "200..=204,400,401,403,405,418,429,500,503,504"
+exclude_all_private = true
+exclude_path = ['lychee.toml', 'uv.lock', 'package-lock.json', 'results']
