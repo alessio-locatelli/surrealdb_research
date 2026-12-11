@@ -1,0 +1,8 @@
+# NamedTuple fields read through RoutePlan._fields and getattr, an enum member chosen through
+# --key-order, and pytest's module marker.
+capacity  # unused variable (src/surrealdb_research/dataset.py:63)
+provider  # unused variable (src/surrealdb_research/dataset.py:65)
+link  # unused variable (src/surrealdb_research/dataset.py:66)
+min_base_price  # unused variable (src/surrealdb_research/queries.py:61)
+GIVEN  # unused variable (src/surrealdb_research/workloads.py:59)
+pytestmark  # unused variable (tests/test_engines.py:18)
