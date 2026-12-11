@@ -1,0 +1,128 @@
+x-surrealdb: &surrealdb
+  user: root
+  cpus: 2
+  mem_limit: 8g
+  healthcheck:
+    test: [CMD, /surreal, is-ready, --endpoint, http://127.0.0.1:8000]
+    interval: 2s
+    timeout: 2s
+    retries: 30
+
+services:
+  postgres:
+    image: docker.io/library/postgres:18.7-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track_planning=on
+      - -c
+      - shared_buffers=2GB
+      - -c
+      - fsync=on
+      - -c
+      - synchronous_commit=on
+    ports:
+      - 127.0.0.1:55432:5432
+    cpus: 2
+    mem_limit: 8g
+    shm_size: 1g
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: [CMD, pg_isready, -U, postgres]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  surrealdb-3.3:
+    <<: *surrealdb
+    image: docker.io/surrealdb/surrealdb:v3.3.5@sha256:3db515b88e79737aa828c05fbf1515748004ba57495ff89a013851cc3f1ad4b9
+    command:
+      - start
+      - --bind
+      - 0.0.0.0:8000
+      - --user
+      - root
+      - --pass
+      - root
+      - "rocksdb:/data/database?sync=every"
+    ports:
+      - 127.0.0.1:18335:8000
+    volumes:
+      - surrealdb-3.3-data:/data
+
+  surrealdb-4.0:
+    <<: *surrealdb
+    image: docker.io/surrealdb/surrealdb:v4.0.2@sha256:78f3d9b702c9c5b4d8b3906d53b9936c641d20c6427a1414978deda5523f47a6
+    command:
+      - start
+      - --bind
+      - 0.0.0.0:8000
+      - --user
+      - root
+      - --pass
+      - root
+      - "surrealkv:/data/database?sync=every"
+    ports:
+      - 127.0.0.1:18402:8000
+    volumes:
+      - surrealdb-4.0-data:/data
+
+  surrealdb-4.1:
+    <<: *surrealdb
+    image: docker.io/surrealdb/surrealdb:v4.1.0@sha256:815b6c5014bba3d4056cceae3f2cd5bfe0264fb55033ee2298978a190b91d56e
+    command:
+      - start
+      - --bind
+      - 0.0.0.0:8000
+      - --user
+      - root
+      - --pass
+      - root
+      - "surrealkv:/data/database?sync=every"
+    ports:
+      - 127.0.0.1:18410:8000
+    volumes:
+      - surrealdb-4.1-data:/data
+
+  surrealdb-4.1-memory:
+    <<: *surrealdb
+    image: docker.io/surrealdb/surrealdb:v4.1.0@sha256:815b6c5014bba3d4056cceae3f2cd5bfe0264fb55033ee2298978a190b91d56e
+    command:
+      - start
+      - --bind
+      - 0.0.0.0:8000
+      - --user
+      - root
+      - --pass
+      - root
+      - memory
+    ports:
+      - 127.0.0.1:18411:8000
+    profiles: [engines]
+
+  surrealdb-3.3-memory:
+    <<: *surrealdb
+    image: docker.io/surrealdb/surrealdb:v3.3.5@sha256:3db515b88e79737aa828c05fbf1515748004ba57495ff89a013851cc3f1ad4b9
+    command:
+      - start
+      - --bind
+      - 0.0.0.0:8000
+      - --user
+      - root
+      - --pass
+      - root
+      - memory
+    ports:
+      - 127.0.0.1:18336:8000
+    profiles: [engines]
+
+volumes:
+  postgres-data:
+  surrealdb-3.3-data:
+  surrealdb-4.0-data:
+  surrealdb-4.1-data:

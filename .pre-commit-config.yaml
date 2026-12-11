@@ -1,0 +1,95 @@
+default_language_version:
+  python: python3.14
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-added-large-files
+        args: ["--maxkb=300", "--enforce-all"]
+        # Lockfiles grow with the dependency tree.
+        exclude: ^(uv\.lock|package-lock\.json)$
+      - id: check-json
+      - id: check-symlinks
+      - id: check-toml
+      - id: destroyed-symlinks
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: ["--fix=lf"]
+      - id: check-case-conflict
+      - id: check-merge-conflict
+      - id: no-commit-to-branch
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        args: ["--fix", "--exit-non-zero-on-fix"]
+      - id: ruff-format
+
+  - repo: https://github.com/alessio-locatelli/ruff-extra-rules
+    rev: v0.9.0
+    hooks:
+      - id: ruff-extra-rules
+      - id: ruff-extra-rules-ty
+        additional_dependencies: [ty==1.1.0]
+
+  - repo: https://github.com/jendrikseipp/vulture
+    rev: v2.16
+    hooks:
+      - id: vulture
+
+  - repo: https://github.com/astral-sh/uv-pre-commit
+    rev: "0.13.12"
+    hooks:
+      - id: uv-lock
+        args: ["--check"]
+
+  - repo: https://github.com/ariebovenberg/slotscheck
+    rev: v0.21.0
+    hooks:
+      - id: slotscheck
+        # slotscheck imports the package, so it runs in the project's environment.
+        language: system
+        entry: uv run --locked slotscheck
+        files: ^src/
+
+  - repo: https://github.com/crate-ci/typos
+    rev: "v1.53.0"
+    hooks:
+      - id: typos
+
+  - repo: https://github.com/ComPWA/taplo-pre-commit
+    rev: v0.9.3
+    hooks:
+      - id: taplo-format
+      - id: taplo-lint
+        # Taplo cannot decode the default schema catalog: https://github.com/tamasfe/taplo/issues/463
+        args: []
+
+  - repo: local
+    hooks:
+      - id: prettier
+        name: Prettier and markdownlint
+        entry: npm run format:check --
+        language: system
+        # The npm script selects its files.
+        pass_filenames: false
+        types_or: [markdown, yaml, json]
+
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: ["--baseline", ".secrets.baseline"]
+
+  - repo: https://github.com/lycheeverse/lychee.git
+    rev: lychee-v0.24.2
+    hooks:
+      - id: lychee
+
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      - id: actionlint

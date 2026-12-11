@@ -1,0 +1,21 @@
+{
+  "globs": ["**/*.md"],
+  "noBanner": true,
+  "ignores": ["node_modules/**", ".venv/**", "results/**"],
+  "config": {
+    // Paragraphs stay on one line; editors wrap them.
+    "line-length": false,
+  },
+  "overrides": [
+    {
+      "filter": ["docs/upstream/surrealdb-*.md"],
+      "config": {
+        // A draft's sections use the issue template's third-level headings under the draft's title.
+        "heading-increment": false,
+        // Drafts fold their scripts into <details> elements.
+        "no-inline-html": false,
+      },
+      "combine": "merge",
+    },
+  ],
+}

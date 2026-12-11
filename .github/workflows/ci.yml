@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_NO_PROGRESS: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked ruff check .
+      - run: uv run --locked mypy src
+
+  test:
+    name: test (${{ matrix.surrealdb.service }})
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        surrealdb:
+          - { service: surrealdb-3.3, url: "ws://127.0.0.1:18335/rpc" }
+          - { service: surrealdb-4.0, url: "ws://127.0.0.1:18402/rpc" }
+          - { service: surrealdb-4.1, url: "ws://127.0.0.1:18410/rpc" }
+    env:
+      TEST_SURREALDB_URL: ${{ matrix.surrealdb.url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: docker compose up --detach --wait postgres ${{ matrix.surrealdb.service }}
+      - run: uv run --locked pytest --cov
+
+  reproductions:
+    name: reproductions (${{ matrix.surrealdb.service }})
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        surrealdb:
+          - { service: surrealdb-4.0, url: "ws://127.0.0.1:18402/rpc" }
+          - { service: surrealdb-4.1, url: "ws://127.0.0.1:18410/rpc" }
+    env:
+      URL: ${{ matrix.surrealdb.url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: docker compose up --detach --wait ${{ matrix.surrealdb.service }}
+      - run: uv run reproductions/truncated_scan.py "$URL" --rounds 5
+      - run: uv run reproductions/concurrent_scan.py "$URL" --rows 2000 --rounds 2 --mode sequential concurrent connections http
+      - run: uv run reproductions/loop_index.py "$URL" --rows 2000 --keys 50
+      - run: uv run reproductions/bitmap_and.py "$URL" --repeats 1 --others 32 33 115 --plans
+      - run: uv run reproductions/sdk_decode.py "$URL" --rows 2000 --repeats 2
+      - run: uv run reproductions/text_error_frame.py "$URL"
