@@ -4,15 +4,20 @@
 
 How do PostgreSQL and SurrealDB behave when an application does more than single-record CRUD: aggregate what it already stores, write a provider's answer as a bulk upsert by a composite natural key, aggregate again and read the rows back, with several such searches at once and a daily retention cycle? Where does the time go: the server, the client library or the plan? And which of the differences are defects that SurrealDB could fix?
 
-The measurements in this repository are local. My experience with hosted services, in [Background](#background-my-experience-with-hosted-services), cannot be reproduced here. The report does not claim that either engine is faster in general.
+## Findings
 
-## Conclusions
+- [Concurrent table scans](#correctness)
+- [Version and engine comparisons, including coverage plans](#roundtrip)
+- [Concurrent search and upsert results](#concurrency)
+- [Python SDK and other client costs](#client-cost)
+- [Index selection in loops](#planner-regression-inside-loops)
+- [Hosted-service observations](#background-my-experience-with-hosted-services)
 
-- **Concurrent table scans on SurrealKV can silently return too few rows** on every 4.x release tested ([Correctness](#correctness)). Of all findings, this one most needs an investigation.
-- **On 4.x, the coverage aggregate takes the largest share of SurrealDB's server time, and at least half of it comes from the plan.** The aggregate intersects non-selective indexes, and from 4.1.0 plans a long non-selective `IN` list as one index scan per value; reading only the selective index halves its server time or better ([Roundtrip](#roundtrip)). Inside `FOR`, 4.x reads the whole table for lookups such as `$key[0]` ([Planner regression inside loops](#planner-regression-inside-loops)).
-- **The Python SDK's decoder dominates the client time of a large read**, and a compiled decoder that builds the same types needs half the time ([Client cost](#client-cost)).
-- **4.x is a large improvement over 3.3.5 for this workload**, and overlapping upserts no longer fail, but PostgreSQL 18.7 still completes a search 6 to 7 times faster. For a 5,000-route-plan update on 4.1.0, the two aggregates account for about half of that gap, the read for a third and the upsert for the rest.
-- **My hosted experience points the same way**, though it was not a controlled comparison: Neon's free tier did a whole replayed request's database work in 1.3 to 1.5 s, while a paid, dedicated Surreal Cloud instance on SurrealDB 3.3 spent about 5 to 6 s on the upserts of a production request of similar size ([Background](#background-my-experience-with-hosted-services)).
+## Correctness
+
+Concurrent table scans on SurrealKV can silently return incomplete results with status OK. This is the finding I would investigate first. The minimal reproduction triggered it on SurrealDB 4.1.0 and the [initial nightly](upstream/README.md#candidate-dispositions). On 4.0.2 it appeared only in the wider-record reproduction. In 91 of 100 rounds on 4.1.0, the first of three identical `SELECT VALUE n FROM t` queries sent at once on one connection returned 256 of 2,000 records. Sequential queries, index scans, the memory engine and 3.3.5 (RocksDB or SurrealKV) returned complete results in the trials. See the [scan reproductions](upstream/README.md#concurrent-table-scans).
+
+The [concurrent workloads](#concurrency) showed no evidence of this defect. With [`full` indexes](#index-configuration), `EXPLAIN` showed bitmap index scans and no `TableScan` for the coverage and itinerary statements of the 12 busiest stops, which cover every stop those workloads searched. The [plan probe](../scripts/explain_plans.py) ran on 3.3.5, 4.0.2 and 4.1.0 against a freshly loaded `small` table at the first search's time. It did not inspect the evolving tables of the benchmark runs. Concurrent upserts use the unique index. The configurations that scan the table, with only the natural key or the record id, ran one search at a time. Applications issuing concurrent table scans on the affected configurations should verify completeness or avoid that plan.
 
 ## Background: my experience with hosted services
 
@@ -84,7 +89,7 @@ Times are medians of 10 searches after one warm-up, in milliseconds. A search's 
 |                   |          | SurrealDB 4.0.2 | 670 (667) |     882 (675) |      675 (673) | 1,331 (886) |         3,583 |
 |                   |          | SurrealDB 4.1.0 | 801 (799) |     775 (609) |      802 (800) | 1,314 (710) |         3,650 |
 
-- **Upserts improved most from 3.3.5 to 4.x**: updating 5,000 route plans takes 0.6 to 0.7 s of server time on 4.x against 8.1 s on 3.3.5, and inserting them about 0.3 s against 0.8 s. On 4.1.0 an upsert still takes 3.2 to 6.2 times PostgreSQL's server time.
+- **Upserts improved most from 3.3.5 to 4.x.** For 5,000-route-plan updates, 4.x uses roughly 12 to 13 times less server time and 9 to 11 times less client time. On 4.1.0 an upsert still takes 3.2 to 6.2 times PostgreSQL's server time. Across the tested searches with `full` indexes, PostgreSQL completes the timed phases about 6 to 7 times faster than 4.x. For a 5,000-route-plan update on 4.1.0, the two aggregates account for about half the gap, the read for a third and the upsert for the rest.
 - **On 4.x, the coverage aggregate takes the largest share of SurrealDB's server time**, at 7 to 12 times PostgreSQL's server time (on 3.3.5, updates take more). In this run 4.1.0's aggregate took about 1.2 times 4.0.2's server time in every cell (for 1,000-route-plan inserts, 389 against 330 ms); in earlier runs on reused data volumes the same comparison gave 397 against 422 ms, 516 against 327 ms and 447 against 360 ms. The plans show what the server does: SurrealDB intersects every indexed conjunct, including `base_price <= 400`, which matches most rows, and from 4.1.0 also expands the `IN` list of about 115 stops into one index scan per stop. Reading only the selective index (`WITH INDEX`) returns the same aggregates in 102 ms on 4.1.0 instead of 333 ms, 136 instead of 313 on 4.0.2 and 163 instead of 347 on 3.3.5 (six statements on a freshly loaded `medium` table, median server time of 7 runs, [`coverage_with_index.py`](../scripts/coverage_with_index.py)). See the [coverage planner reproduction](upstream/README.md#coverage-planner).
 - **Reads spend much of their time in the client.** On 4.1.0 the 5,000-route-plan update's read takes 1,314 ms, 710 ms of it on the server, and with `stable` indexes 1,243 ms, 340 ms of it on the server. See [client profiling](#client-cost).
 
@@ -176,12 +181,6 @@ Five simulated days on 150,000 route plans, `full` indexes. Each day prunes the 
 | SurrealDB 4.1.0 |     330 (329) |                7,192 (5,635) | 757 (756) | 392 (238) |         8,890 |
 
 The table stayed at 145,800 to 146,200 route plans on every engine, and every day's count, aggregate, read and written rows matched the model. The daily refresh is 10.5 times faster on 4.1.0 than on 3.3.5 and 4.6 times slower than on PostgreSQL; pruning 4,770 to 8,740 route plans a day costs SurrealDB 4.x 0.3 to 0.4 s and PostgreSQL 15 ms.
-
-## Correctness
-
-Concurrent table scans on SurrealKV can silently return incomplete results with status OK. The minimal reproduction triggered it on SurrealDB 4.1.0 and the [initial nightly](upstream/README.md#candidate-dispositions). On 4.0.2 it appeared only in the wider-record reproduction. In 91 of 100 rounds on 4.1.0, the first of three identical `SELECT VALUE n FROM t` queries sent at once on one connection returned 256 of 2,000 records. Sequential queries, index scans, the memory engine and 3.3.5 (RocksDB or SurrealKV) returned complete results in the trials. See the [scan reproductions](upstream/README.md#concurrent-table-scans).
-
-The concurrent workloads in this report did not hit the defect: with `full` indexes, `EXPLAIN` shows bitmap index scans and no `TableScan` for the coverage and itinerary statements of each of the 12 busiest stops, which include every stop these workloads search, on 3.3.5, 4.0.2 and 4.1.0 ([`explain_plans.py`](../scripts/explain_plans.py), on a freshly loaded `small` table at the first search's time, not on the evolving tables of the runs), and their upserts insert through the unique index. Every answer of these runs that has a single correct value also matched the model. The configurations that scan the table, with only the natural key or the record id, ran one search at a time. An application that runs concurrent table scans on SurrealKV with 4.1.0 or the 4.2 nightly, or with wider records on 4.0.2, should check their results or avoid that plan until this is fixed.
 
 ## Client cost
 
