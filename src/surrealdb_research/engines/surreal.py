@@ -129,6 +129,21 @@ def _plain(value: object, *, naive: bool) -> object:
     return value
 
 
+def _coverage_result(request: CoverageRequest, statement_rows: list[Any]) -> Coverage:
+    groups = [(hub, direction) for hub in request.hubs for direction in DIRECTIONS]
+    return {
+        group: normalized_coverage(
+            DayCoverage(
+                _moment(row["day"], naive=True),
+                float(row["min_base_price"]),
+                int(row["route_plans"]),
+            )
+            for row in rows
+        )
+        for group, rows in zip(groups, statement_rows, strict=True)
+    }
+
+
 def covering_stops(keys: Collection[Key]) -> list[StopCode]:  # empty without keys
     remaining = list(keys)
     chosen: list[StopCode] = []
@@ -253,7 +268,6 @@ class SurrealEngine:
         return None
 
     async def coverage(self, slot: NonNegativeInt, request: CoverageRequest) -> Timed[Coverage]:
-        groups = [(hub, direction) for hub in request.hubs for direction in DIRECTIONS]
         variables: dict[str, Value] = {
             "fresh_since": request.fresh_since,
             "start": _aware(request.start),
@@ -266,18 +280,7 @@ class SurrealEngine:
             variables[f"remote_{index}"] = list(request.remote[hub])
             statements.extend(_COVERAGE[direction].format(index=index) for direction in DIRECTIONS)
         answer = await self._query(slot, " ".join(statements), variables)
-        found: Coverage = {
-            group: normalized_coverage(
-                DayCoverage(
-                    _moment(row["day"], naive=True),
-                    float(row["min_base_price"]),
-                    int(row["route_plans"]),
-                )
-                for row in rows
-            )
-            for group, rows in zip(groups, answer.value, strict=True)
-        }
-        return Timed(found, answer.server_ms, answer.attempts)
+        return Timed(_coverage_result(request, answer.value), answer.server_ms, answer.attempts)
 
     async def upsert(
         self, slot: NonNegativeInt, route_plans: Sequence[RoutePlan], batch_rows: PositiveInt

@@ -6,6 +6,14 @@ How do PostgreSQL and SurrealDB behave when an application does more than single
 
 The measurements in this repository are local. My experience with hosted services, in [Background](#background-my-experience-with-hosted-services), cannot be reproduced here. The report does not claim that either engine is faster in general.
 
+## Conclusions
+
+- **Concurrent table scans on SurrealKV can silently return too few rows** on every 4.x release tested ([Correctness](#correctness)). Of all findings, this one most needs an investigation.
+- **On 4.x, the coverage aggregate takes the largest share of SurrealDB's server time, and at least half of it comes from the plan.** The aggregate intersects non-selective indexes, and from 4.1.0 plans a long non-selective `IN` list as one index scan per value; reading only the selective index halves its server time or better ([Roundtrip](#roundtrip)). Inside `FOR`, 4.x reads the whole table for lookups such as `$key[0]` ([Planner regression inside loops](#planner-regression-inside-loops)).
+- **The Python SDK's decoder dominates the client time of a large read**, and a compiled decoder that builds the same types needs half the time ([Client cost](#client-cost)).
+- **4.x is a large improvement over 3.3.5 for this workload**, and overlapping upserts no longer fail, but PostgreSQL 18.7 still completes a search 6 to 7 times faster. For a 5,000-route-plan update on 4.1.0, the two aggregates account for about half of that gap, the read for a third and the upsert for the rest.
+- **My hosted experience points the same way**, though it was not a controlled comparison: Neon's free tier did a whole replayed request's database work in 1.3 to 1.5 s, while a paid, dedicated Surreal Cloud instance on SurrealDB 3.3 spent about 5 to 6 s on the upserts of a production request of similar size ([Background](#background-my-experience-with-hosted-services)).
+
 ## Background: my experience with hosted services
 
 Before this repository existed, I ran a workload of this shape (aggregate, bulk upsert by a composite key, aggregate again, read back) in production on a paid, dedicated Surreal Cloud instance with SurrealDB 3.3, and replayed its database steps on Neon's free tier with PostgreSQL 18, in November and December 2026. This is personal experience from an application whose data and code are not public, not a controlled comparison, so it cannot be reproduced from this repository.
@@ -189,19 +197,11 @@ Not part of the workloads above, but found in the same code path: on 4.0.2, 4.1.
 
 [crud-bench](https://github.com/surrealdb/crud-bench) and its published results (<https://surrealdb.com/surrealdb/benchmarks>, last run 3 November 2026) measure isolated operations through a Rust harness. This report measures application-level sequences instead: upserts by a composite natural key into a table whose mutable fields are indexed, interleaved with aggregates over the same rows; overlapping writers; a retention cycle; and the Python SDK's overhead. crud-bench lists concurrent create/update/read workloads as not implemented yet.
 
-## Conclusions
-
-- **Concurrent table scans on SurrealKV can silently return too few rows** on every 4.x release tested ([Correctness](#correctness)). Of all findings, this one most needs an investigation.
-- **On 4.x, the coverage aggregate takes the largest share of SurrealDB's server time, and at least half of it comes from the plan.** The aggregate intersects non-selective indexes, and from 4.1.0 plans a long non-selective `IN` list as one index scan per value; reading only the selective index halves its server time or better ([Roundtrip](#roundtrip)). Inside `FOR`, 4.x reads the whole table for lookups such as `$key[0]` ([Planner regression inside loops](#planner-regression-inside-loops)).
-- **The Python SDK's decoder dominates the client time of a large read**, and a compiled decoder that builds the same types needs half the time ([Client cost](#client-cost)).
-- **4.x is a large improvement over 3.3.5 for this workload**, and overlapping upserts no longer fail, but PostgreSQL 18.7 still completes a search 6 to 7 times faster. For a 5,000-route-plan update on 4.1.0, the two aggregates account for about half of that gap, the read for a third and the upsert for the rest.
-- **My hosted experience points the same way**, though it was not a controlled comparison: Neon's free tier did a whole replayed request's database work in 1.3 to 1.5 s, while a paid, dedicated Surreal Cloud instance on SurrealDB 3.3 spent about 5 to 6 s on the upserts of a production request of similar size ([Background](#background-my-experience-with-hosted-services)).
-
 ## Limitations
 
-- One workstation, one client process on the same machine, 10 searches per cell (40 for concurrency); the medians are indicative. Their dispersion is in the raw results, which are not published. Percentiles need at least 20 samples and are not shown.
+- One workstation, one client process on the same machine, and a limited number of searches per configuration. Roundtrips have 10 searches per cell, concurrent reads have 60 per engine in 10 rounds of 6, and concurrent upserts have 40 per engine, overlap and key order in 5 rounds of 8. The medians are indicative. The [measurement records](#measurement-records) contain the individual timings.
 - The main figures come from one run, and the `stable-written` and rows-per-statement figures from a second one ([Reproduction](#reproduction)). Earlier runs on 2026-12-11, whose reused SurrealDB data volumes had grown to 2.5 to 2.9 GB, moved individual SurrealDB medians by up to about 1.9 times: the coverage with only the record id took 1.0 s and 1.9 s there, and 1.2 s in this run. Against the previous complete run, this run's medians differ by factors of 0.7 to 1.6 on SurrealDB 4.x and of 0.8 to 1.3 on PostgreSQL. A run in which every engine, PostgreSQL included, was about 1.5 times slower was discarded. Differences of less than about two times between SurrealDB versions are therefore not established by one run.
-- The searches of one concurrent round share the server and wait for one another, so the 40 searches of a concurrency cell are 5 correlated groups of 8, not 40 independent samples. CPU, memory and disk use of the servers were not recorded.
+- Searches in each concurrent round share the server and can wait for one another, so timings within a round are correlated. CPU, memory and disk use of the servers were not recorded.
 - This repository measured no hosted service. The hosted experience in [Background](#background-my-experience-with-hosted-services) compares SurrealDB 3.3 on Surreal Cloud with PostgreSQL 18 on Neon and cannot be reproduced here; SurrealDB 4.x on Surreal Cloud and SurrealDB Earth's request-unit metering are not covered.
 - The SurrealDB client is the Python SDK. A Rust or JavaScript client would decode responses differently, so the client-side shares above do not transfer to them.
 - The workload is one synthetic application shape. Other schemas, query shapes or index choices can reverse individual results.
@@ -255,4 +255,19 @@ uv run surrealdb-research summarize "results/$run"/*.jsonl
 docker compose --project-name "surrealdb-research-$run" down --volumes
 ```
 
-A new Compose project name gives every server new, empty data volumes, which the [Limitations](#limitations) show matter for SurrealDB; the ports in [compose.yaml](../compose.yaml) must be free, so stop other projects that use them first. `$=E` and `$=O` split the option lists in Zsh; use `$E` and `$O` in Bash. `coverage_with_index.py` measures the `WITH INDEX` comparison in [Roundtrip](#roundtrip), and the reproduction figures come from the commands in the linked upstream issues and comment. Unless a sentence names another run, the measurements in this report and in the linked reports come from one run of the first block's commands and of the reproduction scripts on servers started with new, empty data volumes. Its results record revision `20345e8`, an earlier state of this branch. The code changed since then outside the timed statements and their timers: arguments are validated before a run touches a database, a lost PostgreSQL connection ends a run, summaries keep runs apart, the plan probe covers more stops, `stable-written` was added, and each steady-state day now also checks that no route plan that has arrived survived the prune. That last check did not exist in the main run; a steady-state run with this version at the `small` scale on 2026-12-12, on every engine, passed it on all 5 days, and its timings are not used. The second block is that steady-state run and the separate one for the `stable-written` and rows-per-statement figures, with this version on 2026-12-12. The plans quoted in [the long `IN` list issue](https://github.com/surrealdb/surrealdb/issues/7766) come from the CI runs of the same script.
+A new Compose project name gives every server new, empty data volumes, which the [Limitations](#limitations) show matter for SurrealDB; the ports in [compose.yaml](../compose.yaml) must be free, so stop other projects that use them first. `$=E` and `$=O` split the option lists in Zsh; use `$E` and `$O` in Bash. `coverage_with_index.py` measures the `WITH INDEX` comparison in [Roundtrip](#roundtrip), and the reproduction figures come from the commands in the linked upstream issues and comment. Unless a sentence names another run, the measurements in this report and in the linked reports come from one run of the first block's commands and of the reproduction scripts on servers started with new, empty data volumes. The code changed since then outside the timed statements and their timers: arguments are validated before a run touches a database, a lost PostgreSQL connection ends a run, summaries keep runs apart, the plan probe covers more stops, `stable-written` was added, and each steady-state day now also checks that no route plan that has arrived survived the prune. That last check did not exist in the main run; a steady-state run with this version at the `small` scale on 2026-12-12, on every engine, passed it on all 5 days, and its timings are not used. The plans quoted in [the long `IN` list issue](https://github.com/surrealdb/surrealdb/issues/7766) come from the CI runs of the same script.
+
+### Measurement records
+
+The [compressed JSONL archive](measurements/2026-12-11-and-12.tar.xz) contains the 10 workload invocations from the main run and the 6 from the follow-up run. Each file includes the recorded configuration, engine versions, dataset fingerprint, checks and individual timings. The standalone reproductions and the `WITH INDEX` probe report their results separately.
+
+- `2026-12-11/` contains the main run, recorded at [`20345e8`](https://github.com/alessio-locatelli/surrealdb_research/commit/20345e82bdcdd8d91021e19e07827d27f24e48d3) and preserved by the `measurements-2026-12-11` tag.
+- `2026-12-12/` contains the follow-up figures for `stable-written` and rows per statement, along with the steady-state prune check. The recorded revision is based on `7daa7dd8f7f7140492b8420873524ba48c301184`. Its `-dirty` suffix indicates that the working tree had uncommitted changes.
+
+From the repository root, extract the archive and summarize both sets of files:
+
+```sh
+mkdir -p results/published
+tar -xf docs/measurements/2026-12-11-and-12.tar.xz -C results/published
+uv run surrealdb-research summarize results/published/2026-12-11/*.jsonl results/published/2026-12-12/*.jsonl
+```
