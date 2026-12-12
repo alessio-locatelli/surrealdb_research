@@ -200,7 +200,7 @@ Not part of the workloads above, but found in the same code path: on 4.0.2, 4.1.
 
 ## How this compares with SurrealDB's benchmarks
 
-[crud-bench](https://github.com/surrealdb/crud-bench) and its published results (<https://surrealdb.com/surrealdb/benchmarks>, last run 3 November 2026) measure isolated operations through a Rust harness. This report measures application-level sequences instead: upserts by a composite natural key into a table whose mutable fields are indexed, interleaved with aggregates over the same rows; overlapping writers; a retention cycle; and the Python SDK's overhead. crud-bench lists concurrent create/update/read workloads as not implemented yet.
+[crud-bench](https://github.com/surrealdb/crud-bench) and its [published results](https://surrealdb.com/surrealdb/benchmarks) from 3 November 2026 measure isolated operations through a Rust harness. This report also measures a [retention cycle](#steady-state) and [Python SDK overhead](#client-cost). The suite lists concurrent creates, updates and reads as unimplemented. A related benchmark could measure multiple writers upserting overlapping composite keys with `INSERT … ON DUPLICATE KEY UPDATE` into a table with indexed mutable fields and reading the same rows with `GROUP BY` between writes.
 
 ## Limitations
 
