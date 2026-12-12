@@ -52,4 +52,4 @@ Single-file scripts in [reproductions/](reproductions/) that need only `uv run <
 | [`text_error_frame.py`](reproductions/text_error_frame.py) | The Python SDK loses the message of a WebSocket text frame.                                                                       |
 | [`bulk_upsert.py`](reproductions/bulk_upsert.py)           | Large batches of duplicate-key updates on SurrealKV take more server time than smaller transactions updating the same rows.       |
 
-See [the upstream reporting criteria and drafts](docs/upstream/README.md#when-to-draft-a-report).
+See [the upstream reporting criteria and dispositions](docs/upstream/README.md#when-to-draft-a-report).
