@@ -129,7 +129,11 @@ def engine_from(specification: str, keying: Keying, *, allow_remote: bool = Fals
         except KeyError:
             msg = f"unknown engine {name!r}; use NAME=URL or one of {', '.join(DEFAULT_ENGINES)}"
             raise argparse.ArgumentTypeError(msg) from None
-    scheme = urlsplit(url).scheme
+    try:
+        scheme = urlsplit(url).scheme
+    except ValueError:
+        msg = f"{name}: invalid connection URL"
+        raise argparse.ArgumentTypeError(msg) from None
     if scheme not in POSTGRES_SCHEMES | SURREAL_SCHEMES:
         msg = f"{name}: unsupported URL scheme {scheme!r}; use postgresql:// or ws://"
         raise argparse.ArgumentTypeError(msg)
@@ -137,9 +141,6 @@ def engine_from(specification: str, keying: Keying, *, allow_remote: bool = Fals
         local = on_this_machine(url)
     except argparse.ArgumentTypeError as error:
         msg = f"{name}: {error}"
-        raise argparse.ArgumentTypeError(msg) from None
-    except psycopg.ProgrammingError:
-        msg = f"{name}: invalid PostgreSQL connection URL"
         raise argparse.ArgumentTypeError(msg) from None
     if not local and not allow_remote:
         msg = (
@@ -223,23 +224,31 @@ def libpq_setting(parameters: Mapping[str, object], *keys: tuple[str, str]) -> s
 
 
 def postgres_target(url: str) -> tuple[str, str, int | None, str]:
-    parameters = conninfo_to_dict(url)
+    try:
+        parameters = conninfo_to_dict(url)
+    except psycopg.ProgrammingError, UnicodeDecodeError:
+        msg = "invalid PostgreSQL connection URL"
+        raise argparse.ArgumentTypeError(msg) from None
     if libpq_setting(parameters, ("service", "PGSERVICE")):
         msg = "connection services are not supported; give the host in the URL"
         raise argparse.ArgumentTypeError(msg)
-    settings = [
-        libpq_setting(parameters, keys)
-        for keys in (("hostaddr", "PGHOSTADDR"), ("host", "PGHOST"), ("port", "PGPORT"))
-    ]
-    if any("," in setting for setting in settings):
+    hostaddr = libpq_setting(parameters, ("hostaddr", "PGHOSTADDR"))
+    host = libpq_setting(parameters, ("host", "PGHOST"))
+    port = libpq_setting(parameters, ("port", "PGPORT"))
+    if any("," in setting for setting in (hostaddr, host, port)):
         msg = "several hosts or ports are not supported"
         raise argparse.ArgumentTypeError(msg)
-    host = libpq_setting(parameters, ("hostaddr", "PGHOSTADDR"), ("host", "PGHOST")).lower()
+    try:
+        port_number = int(port or DEFAULT_PORTS["postgresql"])
+    except ValueError:
+        msg = "PostgreSQL port must be an integer"
+        raise argparse.ArgumentTypeError(msg) from None
+    host = (hostaddr or host).lower()
     database = libpq_setting(parameters, ("dbname", "PGDATABASE"), ("user", "PGUSER"))
     return (
         "postgresql",
         host if host.startswith("/") else "localhost" if not host or is_local_host(host) else host,
-        int(libpq_setting(parameters, ("port", "PGPORT")) or DEFAULT_PORTS["postgresql"]),
+        port_number,
         database or getpass.getuser(),
     )
 
