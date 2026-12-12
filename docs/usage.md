@@ -29,14 +29,15 @@ The results file records the URL scheme, host, port and path for each engine and
 
 ## Workloads
 
-| Workload             | What it does                                                                                                                                                                                                           |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `roundtrip`          | Per search: coverage aggregate, upsert of `--response-rows` route plans, coverage aggregate, read of the itineraries. `--scenario insert` writes new keys, `update` reprices existing ones, `mixed` does half of each. |
-| `concurrent-reads`   | `--searches` concurrent coverage aggregates and reads, on separate connections, over disjoint stops.                                                                                                                   |
-| `concurrent-upserts` | `--searches` concurrent roundtrips whose responses share `--overlap` of their keys (0, 0.5 and 1 by default). SurrealDB transaction conflicts are retried up to three times; PostgreSQL deadlocks are not retried.     |
-| `steady-state`       | `--cycles` simulated days: prune departed route plans, reprice `--refresh` of the remaining ones, add a new day of departures, then aggregate and read.                                                                |
+- [`roundtrip`](report.md#roundtrip) accepts `--response-rows` and `--scenario`. The scenarios are `insert` for new keys, `update` for repricing and `mixed` for half of each.
+- [`concurrent-reads`](report.md#concurrent-reads) and [`concurrent-upserts`](report.md#concurrent-upserts) accept `--searches` to set concurrency. For upserts, `--overlap` selects the fraction of shared response keys (0, 0.5 and 1 by default). PostgreSQL deadlocks are not retried.
+- [`steady-state`](report.md#steady-state) accepts `--cycles` to set the number of simulated days and `--refresh` to set the fraction to reprice.
 
-Common options: `--scale` (`tiny` 2,000 rows, `small` 50,000, `medium` 150,000, `large` 400,000), `--indexes` (`key`, `stable`, `stable-written` or `full` secondary indexes, the same on every engine; `stable-written` adds `written_at`, which every update changes, to `stable`'s two indexes), `--keying` (`index`: a unique index on the natural key; `record-id`: the natural key as the SurrealDB record id), `--key-order` (`sorted`, the default, writes every upsert in natural-key order on every engine, which keeps PostgreSQL's overlapping upserts free of deadlocks; `given` writes them in the response's order), `--batch-rows`, `--hubs`, `--repeats`, `--warmup` and `--seed`. Numeric options are checked for their range when parsed.
+`--scale` selects `tiny` (2,000 rows), `small` (50,000), `medium` (150,000), or `large` (400,000). `--indexes` selects one of the [index sets](report.md#index-configuration). `--keying index` enforces the natural key with a unique index. `--keying record-id` uses the natural key as the SurrealDB record ID. Other common options include `--batch-rows`, `--hubs`, `--repeats`, `--warmup` and `--seed`. Argument parsing checks numeric ranges, including positive batch sizes, nonnegative warm-up counts and fractions from 0 to 1.
+
+### Key order
+
+The default, `--key-order sorted`, orders rows by natural key to reduce PostgreSQL deadlock risk from inconsistent lock ordering in overlapping upserts. Use `--key-order given` to write rows in response order.
 
 ## Custom database servers
 
