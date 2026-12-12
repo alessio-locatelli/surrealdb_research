@@ -37,7 +37,7 @@ The `round` phase measures wall time from the start of the concurrent requests u
 - [`concurrent-reads`](report.md#concurrent-reads) and [`concurrent-upserts`](report.md#concurrent-upserts) accept `--searches` to set concurrency. For upserts, `--overlap` selects the fraction of shared response keys (0, 0.5 and 1 by default). PostgreSQL deadlocks are not retried.
 - [`steady-state`](report.md#steady-state) accepts `--cycles` to set the number of simulated days and `--refresh` to set the fraction to reprice.
 
-`--scale` selects `tiny` (2,000 rows), `small` (50,000), `medium` (150,000), or `large` (400,000). `--indexes` selects one of the [index sets](report.md#index-configuration). `--keying index` enforces the natural key with a unique index. `--keying record-id` uses the natural key as the SurrealDB record ID. Other common options include `--batch-rows`, `--hubs`, `--repeats`, `--warmup` and `--seed`. Argument parsing checks numeric ranges, including positive batch sizes, nonnegative warm-up counts and fractions from 0 to 1.
+`--scale` selects `tiny` (2,000 rows), `small` (50,000), `medium` (150,000), or `large` (400,000). `--indexes` selects one of the [index sets](report.md#index-configuration). `--keying index` enforces the natural key with a unique index. `--keying record-id` uses the natural key as the SurrealDB record ID without a separate unique index on that key. Other common options include `--batch-rows`, `--hubs`, `--repeats`, `--warmup` and `--seed`. Argument parsing checks numeric ranges, including positive batch sizes, nonnegative warm-up counts and fractions from 0 to 1.
 
 ### Key order
 
