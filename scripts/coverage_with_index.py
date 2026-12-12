@@ -11,6 +11,7 @@ from surrealdb_research.engines.surreal import (
     _COVERAGE,
     SurrealEngine,
     _aware,
+    _coverage_result,
 )
 from surrealdb_research.queries import (
     DIRECTIONS,
@@ -60,18 +61,17 @@ async def measure(url: str, scale: Scale, repeats: int) -> None:
         await engine.reset()
         await engine.load(list(route_plans.values()))
         await engine.create_indexes(IndexSet.FULL)
-        if (await engine.coverage(0, request)).value != Model(dict(route_plans)).coverage(request):
+        expected = Model(dict(route_plans)).coverage(request)
+        if (await engine.coverage(0, request)).value != expected:
             raise SystemExit(f"{endpoint(url)}: the planner's aggregate differs from the model")
         queries, variables = statements(request)
         times: dict[str, list[float]] = {plan: [] for plan in PLANS}
         for repeat in range(repeats):
-            answers = []
             for plan in PLANS[repeat % 2 :] + PLANS[: repeat % 2]:
                 answer = await engine._query(0, queries[plan], variables)
+                if _coverage_result(request, answer.value) != expected:
+                    raise SystemExit(f"{endpoint(url)}: {plan} returned a different aggregate")
                 times[plan].append(answer.server_ms or 0.0)
-                answers.append(answer.value)
-            if answers[0] != answers[1]:
-                raise SystemExit(f"{endpoint(url)}: WITH INDEX changed the aggregate")
         version = (await engine.describe())["version"]
         medians = ", ".join(f"{plan} {statistics.median(times[plan]):.0f} ms" for plan in PLANS)
         print(
