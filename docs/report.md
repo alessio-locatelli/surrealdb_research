@@ -85,7 +85,7 @@ Times are medians of 10 searches after one warm-up, in milliseconds. A search's 
 
 ### Index sets and record ids
 
-5,000-route-plan responses, client time (server time). PostgreSQL's times change little with the index set; SurrealDB's coverage changes most:
+This comparison uses 5,000-route-plan responses and reports client time (server time). See the [roundtrip table](#roundtrip) for the `full` index results. PostgreSQL's times change little with the index set. SurrealDB's coverage changes most.
 
 | Indexes  | Engine          | Insert: coverage | Insert: upsert | Update: coverage | Update: upsert | Update: sum of phases |
 | -------- | --------------- | ---------------: | -------------: | ---------------: | -------------: | --------------------: |
@@ -95,9 +95,6 @@ Times are medians of 10 searches after one warm-up, in milliseconds. A search's 
 | `stable` | PostgreSQL 18.7 |          56 (54) |       105 (45) |          66 (65) |       114 (47) |                   431 |
 |          | SurrealDB 4.0.2 |        236 (231) |      455 (253) |        278 (276) |      524 (312) |                 2,350 |
 |          | SurrealDB 4.1.0 |        501 (499) |      412 (247) |        577 (575) |      472 (302) |                 2,861 |
-| `full`   | PostgreSQL 18.7 |          53 (52) |       152 (82) |          69 (68) |       188 (98) |                   503 |
-|          | SurrealDB 4.0.2 |        431 (429) |      520 (317) |        670 (667) |      882 (675) |                 3,583 |
-|          | SurrealDB 4.1.0 |        513 (512) |      453 (291) |        801 (799) |      775 (609) |                 3,650 |
 
 - Going from `stable` to `full` doubles the server time of SurrealDB's updates (302 to 609 ms on 4.1.0), as it does PostgreSQL's (47 to 98 ms), and makes SurrealDB's coverage slower, not faster, because of the intersections described above. `full` indexes the mutable `written_at` and `base_price`, but it also widens the two read indexes and adds two on timestamps that updates leave unchanged, so these runs compare the two configurations; the next bullet isolates the timestamp. For this workload `stable` is SurrealDB's best index set: 4.0.2 completes an update search in 2.4 s against 3.6 s with `full`.
 - With only the natural key, 4.1.0's coverage takes 1.45 s against 0.56 s on 4.0.2 for updates. The unique index starts with `origin`, so the arriving statements' `origin IN [about 115 stops]` can use it: `EXPLAIN` shows a `UnionIndexScan` of one `IndexScan` per stop on 4.1.0, where 4.0.2 reads the table with a `TableScan`, which is faster here.
