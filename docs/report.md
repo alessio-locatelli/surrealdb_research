@@ -212,63 +212,80 @@ Not part of the workloads above, but found in the same code path: on 4.0.2, 4.1.
 
 ## Reproduction
 
-```sh
-run=$(date +%Y%m%dT%H%M%S)
-docker compose --project-name "surrealdb-research-$run" up --detach --wait
-uv sync
-E="--engine postgres-18 --engine surrealdb-3.3 --engine surrealdb-4.0 --engine surrealdb-4.1"
-O="--output results/$run"
-for rows in 1000 5000; do
-  uv run surrealdb-research run roundtrip $=E $=O --scale medium --scenario insert update --response-rows $rows
-done
-for indexes in key stable; do
-  uv run surrealdb-research run roundtrip --engine postgres-18 --engine surrealdb-4.0 --engine surrealdb-4.1 $=O \
-    --scale medium --indexes $indexes --scenario insert update --response-rows 5000
-done
-for indexes in key full; do
-  uv run surrealdb-research run roundtrip --engine surrealdb-4.1 --keying record-id $=O \
-    --scale medium --indexes $indexes --scenario insert update --response-rows 5000
-done
-uv run surrealdb-research run concurrent-reads $=E $=O --scale medium --searches 6 --hubs 2
-for order in sorted given; do
-  uv run surrealdb-research run concurrent-upserts $=E $=O --scale medium --searches 8 --response-rows 500 --repeats 5 \
-    --key-order $order
-done
-uv run surrealdb-research run steady-state $=E $=O --scale medium --cycles 5 --refresh 0.3
-uv run surrealdb-research summarize "results/$run"/*.jsonl
-uv run python scripts/coverage_with_index.py ws://127.0.0.1:18335/rpc ws://127.0.0.1:18402/rpc ws://127.0.0.1:18410/rpc
-docker compose --project-name "surrealdb-research-$run" down --volumes
+Install the [benchmark dependencies](usage.md#quick-start) and review the [database changes](usage.md#database-changes). Free the ports in [compose.yaml](../compose.yaml) before running the recipe from the repository root. The recipe starts a separate Bash process. Each batch starts its own Compose project with fresh data volumes and runs teardown for that project and its volumes on exit.
+
+```bash
+bash -euo pipefail <<'BASH'
+stop_run() {
+  local run_status=$?
+  local teardown_status=0
+  docker compose --project-name "$project" down --volumes || teardown_status=$?
+  if (( run_status != 0 )); then
+    return "$run_status"
+  fi
+  return "$teardown_status"
+}
+start_run() {
+  run="$(date +%Y%m%dt%H%M%S)-$$-$1"
+  project="surrealdb-research-$run"
+  trap stop_run EXIT
+  docker compose --project-name "$project" up --detach --wait
+}
+workload() {
+  uv run surrealdb-research run "$@" --output "results/$run"
+}
+summarize_run() {
+  uv run surrealdb-research summarize "results/$run"/*.jsonl
+}
+
+postgres_and_4x=(--engine postgres-18 --engine surrealdb-4.0 --engine surrealdb-4.1)
+all_engines=(--engine postgres-18 --engine surrealdb-3.3 --engine surrealdb-4.0 --engine surrealdb-4.1)
+response=(--scale medium --scenario insert update)
+
+(
+  start_run main
+  for rows in 1000 5000; do
+    workload roundtrip "${all_engines[@]}" "${response[@]}" --response-rows "$rows"
+  done
+  for indexes in key stable; do
+    workload roundtrip "${postgres_and_4x[@]}" "${response[@]}" --indexes "$indexes" --response-rows 5000
+  done
+  for indexes in key full; do
+    workload roundtrip --engine surrealdb-4.1 --keying record-id "${response[@]}" --indexes "$indexes" --response-rows 5000
+  done
+  workload concurrent-reads "${all_engines[@]}" --scale medium --searches 6 --hubs 2
+  for order in sorted given; do
+    workload concurrent-upserts "${all_engines[@]}" --scale medium --searches 8 --response-rows 500 --repeats 5 --key-order "$order"
+  done
+  workload steady-state "${all_engines[@]}" --scale medium --cycles 5 --refresh 0.3
+  uv run python scripts/coverage_with_index.py ws://127.0.0.1:18335/rpc ws://127.0.0.1:18402/rpc ws://127.0.0.1:18410/rpc
+  summarize_run
+)
+
+(
+  start_run follow-up
+  workload steady-state "${all_engines[@]}" --scale small --cycles 5 --refresh 0.3
+  for indexes in stable stable-written; do
+    workload roundtrip "${postgres_and_4x[@]}" "${response[@]}" --indexes "$indexes" --response-rows 5000
+  done
+  for rows in 512 1000 5000; do
+    workload roundtrip "${postgres_and_4x[@]}" "${response[@]}" --response-rows 5000 --batch-rows "$rows"
+  done
+  summarize_run
+)
+BASH
 ```
 
-The `stable-written` comparison, the rows-per-statement table and the steady-state prune check come from the [follow-up run](#measurement-records). It used a separate Compose project with new, empty data volumes and ran these commands in order:
-
-```sh
-run=$(date +%Y%m%dT%H%M%S)
-docker compose --project-name "surrealdb-research-$run" up --detach --wait
-E="--engine postgres-18 --engine surrealdb-4.0 --engine surrealdb-4.1"
-O="--output results/$run"
-uv run surrealdb-research run steady-state --engine postgres-18 --engine surrealdb-3.3 --engine surrealdb-4.0 \
-  --engine surrealdb-4.1 $=O --scale small --cycles 5 --refresh 0.3
-for indexes in stable stable-written; do
-  uv run surrealdb-research run roundtrip $=E $=O --scale medium --indexes $indexes --scenario insert update --response-rows 5000
-done
-for rows in 512 1000 5000; do
-  uv run surrealdb-research run roundtrip $=E $=O --scale medium --scenario insert update --response-rows 5000 --batch-rows $rows
-done
-uv run surrealdb-research summarize "results/$run"/*.jsonl
-docker compose --project-name "surrealdb-research-$run" down --volumes
-```
-
-A new Compose project name gives every server new, empty data volumes, which the [Limitations](#limitations) show matter for SurrealDB; the ports in [compose.yaml](../compose.yaml) must be free, so stop other projects that use them first. `$=E` and `$=O` split the option lists in Zsh; use `$E` and `$O` in Bash. `coverage_with_index.py` measures the `WITH INDEX` comparison in [Roundtrip](#roundtrip), and the reproduction figures come from the commands in the linked upstream issues and comment. Unless a sentence names another run, the measurements in this report and in the linked reports come from one run of the first block's commands and of the reproduction scripts on servers started with new, empty data volumes. The code changed since then outside the timed statements and their timers. Arguments are validated before a run touches a database, a lost PostgreSQL connection ends a run, summaries keep runs apart, and the plan probe covers more stops.
+Since the main run, the runner has gained checks for engine arguments and workload feasibility before it opens database connections. A lost PostgreSQL connection now aborts the run. The plan probe expanded from one stop to the [stops covered in the correctness analysis](#correctness). These changes and the [summary grouping rules](usage.md#results) leave the timed statements and timers as recorded. The standalone reproduction figures come from the commands recorded in the [linked upstream issues and comment](upstream/README.md#reproductions).
 
 ### Measurement records
 
-The [compressed JSONL archive](measurements/2026-12-11-and-12.tar.xz) contains the 10 workload invocations from the main run and the 6 from the follow-up run. Each file includes the recorded configuration, engine versions, dataset fingerprint, checks and individual timings. The standalone reproductions and the `WITH INDEX` probe report their results separately.
+The [compressed JSONL archive](measurements/2026-12-11-and-12.tar.xz) stores the benchmark configuration, engine versions, dataset fingerprints and check outcomes alongside the individual workload measurements. It covers the workload commands only.
 
-- `2026-12-11/` contains the main run, recorded at [`20345e8`](https://github.com/alessio-locatelli/surrealdb_research/commit/20345e82bdcdd8d91021e19e07827d27f24e48d3) and preserved by the `measurements-2026-12-11` tag.
-- `2026-12-12/` contains the follow-up figures for `stable-written` and rows per statement, along with the steady-state prune check. The records identify a dirty working tree based on [`7daa7dd8f7f7140492b8420873524ba48c301184`](https://github.com/alessio-locatelli/surrealdb_research/commit/7daa7dd8f7f7140492b8420873524ba48c301184), preserved by the `measurements-2026-12-12-base` tag. The setup records confirm that `stable-written` added `written_at` to both `stable` indexes. The base commit already had the arrived-row prune check. The working-tree diff is unavailable, so the exact source snapshot cannot be reconstructed. The first workload code committed after the run is also available in [the version merged to `main`](https://github.com/alessio-locatelli/surrealdb_research/tree/18aa8c1d99aaf7cb413dc69b5ecbca57f23b30ab), which supports the follow-up commands above.
+- `2026-12-11/` contains 10 invocations from the overnight main run, recorded at [`20345e8`](https://github.com/alessio-locatelli/surrealdb_research/commit/20345e82bdcdd8d91021e19e07827d27f24e48d3) and preserved by the `measurements-2026-12-11` tag.
+- `2026-12-12/` contains six invocations from the follow-up run. All record a dirty working tree based on [`7daa7dd8f7f7140492b8420873524ba48c301184`](https://github.com/alessio-locatelli/surrealdb_research/commit/7daa7dd8f7f7140492b8420873524ba48c301184), preserved by the `measurements-2026-12-12-base` tag. The working-tree diff is unavailable, so the exact source snapshot cannot be reconstructed. The first workload code committed after the run is also available in [the version merged to `main`](https://github.com/alessio-locatelli/surrealdb_research/tree/18aa8c1d99aaf7cb413dc69b5ecbca57f23b30ab), which supports the follow-up commands above.
 
-From the repository root, extract the archive and summarize both sets of files:
+Extract and summarize the archive from the repository root:
 
 ```sh
 mkdir -p results/published
