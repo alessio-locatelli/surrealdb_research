@@ -64,7 +64,9 @@ The same index set is used on every engine in a comparison.
 - `stable-written` adds `written_at` to both `stable` indexes, as confirmed by the follow-up setup records.
 - `full` adds indexes on `base_price`, `arrive_utc` and `depart_utc` to `stable-written`. Each update changes `written_at` and `base_price`.
 
-Times are medians of 10 searches after one warm-up, in milliseconds. A search's sum of phases adds its phases' client times; it leaves out the checks and the recording between phases, so it is not the end-to-end latency an application would see. "Server" is the planning and execution time that PostgreSQL's `pg_stat_statements` accumulates during a phase, or the sum of the `time` SurrealDB reports for each statement of a phase, failed attempts included; it excludes network transfer and client decoding. The two are measured differently, so server-time ratios between the engines indicate magnitudes rather than equal work. Every aggregate and read was compared with an in-memory model outside the timed interval, and after every upsert each written key had to be stored exactly once with every field as written. The exception is [concurrent upserts](#concurrent-upserts), whose overlapping reads have no single correct answer and were not checked. **Every check of every run below passed**, so the tables compare correct answers only.
+### Timing and verification
+
+Unless otherwise stated, times are medians of 10 searches after one warm-up, in milliseconds. A search's sum of phases covers only the timed client phases and excludes the benchmark's checks and recording between them. End-to-end application latency requires a separate measurement of the entire request. "Server" is the planning and execution time that PostgreSQL's `pg_stat_statements` accumulates, or the sum of the `time` SurrealDB reports for each statement, failed attempts included. These times exclude network transfer and client decoding. The two measurement methods support comparisons of magnitude. All [correctness checks](usage.md#correctness-checks) passed. The timing tables include only the operations eligible under the [summary rules](usage.md#results).
 
 ## Roundtrip
 
@@ -135,7 +137,7 @@ The same responses written with 512, 1,000 (the default above) and 5,000 route p
 
 ### Concurrent reads
 
-Six searches at once, each over two different stops, on six connections, `full` indexes, 150,000 route plans, client time (server time) per search, and the wall time of a round of six:
+Ten rounds of six searches on separate connections, each over two disjoint stops, with `full` indexes on the `medium` dataset. The table gives per-search client time (server time) and [round wall time](usage.md#round-timing).
 
 | Engine          |  Coverage |      Read | Sum of phases | Round |
 | --------------- | --------: | --------: | ------------: | ----: |
@@ -144,11 +146,11 @@ Six searches at once, each over two different stops, on six connections, `full` 
 | SurrealDB 4.0.2 | 472 (423) | 191 (131) |           675 |   897 |
 | SurrealDB 4.1.0 | 670 (645) | 174 (109) |           847 | 1,080 |
 
-All 60 searches per engine returned correct results. These statements run as index scans, not table scans, so they do not exercise the defect described in [Correctness](#correctness). PostgreSQL's server times are not separable under concurrency and are not shown. Each search's answers are compared with the model after the round, so the comparisons delay neither the other searches nor the round.
+PostgreSQL's server times are not separable under concurrency. The model comparisons run after the round so they delay neither the other searches nor the round. See [Correctness](#correctness) for the scan plans checked for these reads.
 
 ### Concurrent upserts
 
-Eight searches at once on eight connections, each updating 500 route plans of the same three stops; the responses share none, half or all of their keys, and each search writes its own `written_at`, one microsecond apart. Conflicting SurrealDB statements are retried up to three times, after a random wait of 10 to 50 ms before the second attempt, 20 to 100 ms before the third and 30 to 150 ms before the fourth. Each configuration ran with the upsert keys sorted and in the responses' order. 40 searches per engine, overlap and key order; client time (server time) of each search's upsert, and the wall time of a round of eight searches with their reads. The reads that overlap other writers have no single correct answer, so they are not checked and are left out of the medians; the round times include them, and a round counts as correct when the route plans stored after it are, not because each of its reads was:
+Five rounds of eight searches on separate connections, each updating 500 route plans of the same three stops. Each search writes its own `written_at`, one microsecond apart. Conflicting SurrealDB statements are retried up to three times, after random waits of 10 to 50, 20 to 100 and 30 to 150 ms. The table gives client time (server time) for each upsert and [round wall time](usage.md#round-timing). The [summary rules](usage.md#results) explain which results contribute to the medians.
 
 | Overlap | Engine          | Upsert, sorted keys | Round, sorted keys | Upsert, given order | Round, given order |   Failed searches | Searches that retried |
 | ------- | --------------- | ------------------: | -----------------: | ------------------: | -----------------: | ----------------: | --------------------: |
@@ -165,13 +167,13 @@ Eight searches at once on eight connections, each updating 500 route plans of th
 |         | SurrealDB 4.0.2 |       2,998 (2,922) |             10,912 |       2,503 (2,432) |             10,664 |                 0 |                     0 |
 |         | SurrealDB 4.1.0 |       2,322 (2,246) |             11,447 |       2,004 (1,928) |             11,470 |                 0 |                     0 |
 
-- On 3.3.5, half of the overlapping searches failed after four attempts with "Transaction conflict: Resource busy. This transaction can be retried", in either key order, and every round with overlapping keys contained a failed search, so it has no round time. 3.3.5's upsert medians cover the 20 searches that succeeded, and their server time includes the failed attempts. On 4.0.2 and 4.1.0 no statement conflicted in these runs, and an overlapping upsert took 3.3 to 4.6 times as long as a disjoint one, which is consistent with writers waiting for each other; the runs did not instrument waiting. This is an improvement in reliability from 3.3.5 to 4.x, which here also changes the storage engine from RocksDB to SurrealKV, and not a defect.
-- The key order made no consistent difference on SurrealDB 4.x: the responses' order took −14 to +2 % longer than the sorted one on 4.1.0 and −26 to −3 % on 4.0.2. Earlier runs of the same workload gave 4.0.2 differences from −17 to +55 %, so 5 rounds of 8 correlated searches per cell cannot tell the two orders apart. PostgreSQL's upserts took −1 to +33 % longer in the responses' order, without a deadlock.
-- On every engine, every written key's stored row equalled, in every field, one of its committed writes, or its original row where none of its writes committed, the aggregate and read after each round matched a model of the state the engine ended in, and the route plans restored after each round equalled the common state. This checks each row on its own: it does not show that the final rows match one serial order of the writers' batches.
+- On 3.3.5, failed searches with overlapping keys exhausted their retries and returned "Transaction conflict: Resource busy. This transaction can be retried". The upsert medians for those configurations cover the 20 successful searches per overlap and key order. Every round with overlapping keys contained a failed search, leaving the round column empty. Neither 4.0.2 nor 4.1.0 had a transaction conflict in these runs, although an overlapping upsert took 3.3 to 4.6 times as long as a disjoint one. That is consistent with writers waiting for each other, though waiting was not instrumented. The comparison measures a reliability improvement across the [version and storage-engine change](#setup).
+- The key order made no consistent difference on SurrealDB 4.x: the responses' order took −14 to +2 % longer than the sorted one on 4.1.0 and −26 to −3 % on 4.0.2. Earlier runs of the same workload gave 4.0.2 differences from −17 to +55 %, so these runs cannot tell the two orders apart. PostgreSQL's upserts took −1 to +33 % longer in the responses' order, without a deadlock.
+- The end-state checks accept each stored row independently. They do not establish that all final rows could result from one serial ordering of the writers' batches.
 
 ## Steady state
 
-Five simulated days on 150,000 route plans, `full` indexes. Each day prunes the route plans that have arrived, reprices 30 % of the route plans departing in the next 30 days and adds a day of new departures, about 46,900 upserted route plans a day, then runs one coverage aggregate and one read. Median of the five days, client time (server time):
+Five simulated days on the `medium` dataset with `full` indexes. Each day prunes the route plans that have arrived, reprices 30 % of the route plans departing in the next 30 days and adds a day of new departures, then runs one coverage aggregate and one read. The table gives the median client time (server time) per phase.
 
 | Engine          |         Prune | Refresh (46,900 route plans) |  Coverage |      Read | Sum of phases |
 | --------------- | ------------: | ---------------------------: | --------: | --------: | ------------: |
@@ -180,7 +182,9 @@ Five simulated days on 150,000 route plans, `full` indexes. Each day prunes the 
 | SurrealDB 4.0.2 |     391 (390) |                8,135 (6,261) | 487 (486) | 468 (301) |         9,727 |
 | SurrealDB 4.1.0 |     330 (329) |                7,192 (5,635) | 757 (756) | 392 (238) |         8,890 |
 
-The table stayed at 145,800 to 146,200 route plans on every engine, and every day's count, aggregate, read and written rows matched the model. The daily refresh is 10.5 times faster on 4.1.0 than on 3.3.5 and 4.6 times slower than on PostgreSQL; pruning 4,770 to 8,740 route plans a day costs SurrealDB 4.x 0.3 to 0.4 s and PostgreSQL 15 ms.
+The table stayed at 145,800 to 146,200 route plans on every engine and each day pruned 4,770 to 8,740 rows. The daily refresh took 10.5 times less client time on 4.1.0 than on 3.3.5 and 4.6 times more than on PostgreSQL.
+
+These timings precede the [arrived-row prune check](usage.md#correctness-checks), which was already present in the follow-up base commit. Every engine passed it on all five days of the `small` follow-up run.
 
 ## Client cost
 
@@ -255,7 +259,7 @@ uv run surrealdb-research summarize "results/$run"/*.jsonl
 docker compose --project-name "surrealdb-research-$run" down --volumes
 ```
 
-A new Compose project name gives every server new, empty data volumes, which the [Limitations](#limitations) show matter for SurrealDB; the ports in [compose.yaml](../compose.yaml) must be free, so stop other projects that use them first. `$=E` and `$=O` split the option lists in Zsh; use `$E` and `$O` in Bash. `coverage_with_index.py` measures the `WITH INDEX` comparison in [Roundtrip](#roundtrip), and the reproduction figures come from the commands in the linked upstream issues and comment. Unless a sentence names another run, the measurements in this report and in the linked reports come from one run of the first block's commands and of the reproduction scripts on servers started with new, empty data volumes. The code changed since then outside the timed statements and their timers. Arguments are validated before a run touches a database, a lost PostgreSQL connection ends a run, summaries keep runs apart, and the plan probe covers more stops. The steady-state figures come from the main run, which predates the arrived-row prune check. In the follow-up at the `small` scale, every engine passed that check on all five days.
+A new Compose project name gives every server new, empty data volumes, which the [Limitations](#limitations) show matter for SurrealDB; the ports in [compose.yaml](../compose.yaml) must be free, so stop other projects that use them first. `$=E` and `$=O` split the option lists in Zsh; use `$E` and `$O` in Bash. `coverage_with_index.py` measures the `WITH INDEX` comparison in [Roundtrip](#roundtrip), and the reproduction figures come from the commands in the linked upstream issues and comment. Unless a sentence names another run, the measurements in this report and in the linked reports come from one run of the first block's commands and of the reproduction scripts on servers started with new, empty data volumes. The code changed since then outside the timed statements and their timers. Arguments are validated before a run touches a database, a lost PostgreSQL connection ends a run, summaries keep runs apart, and the plan probe covers more stops.
 
 ### Measurement records
 

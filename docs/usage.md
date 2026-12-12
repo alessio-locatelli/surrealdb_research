@@ -27,6 +27,10 @@ uv run surrealdb-research run roundtrip --engine postgres-18 --engine surrealdb-
 
 The results file records the URL scheme, host, port and path for each engine and omits credentials and query parameters.
 
+### Round timing
+
+The `round` phase measures wall time from the start of the concurrent requests until all of them return, including reads that overlap writers. A `concurrent-upserts` round can contribute its wall time to the latency medians when all its operations complete and the post-round correctness checks pass, even though those overlapping reads remain unchecked.
+
 ## Workloads
 
 - [`roundtrip`](report.md#roundtrip) accepts `--response-rows` and `--scenario`. The scenarios are `insert` for new keys, `update` for repricing and `mixed` for half of each.
@@ -45,4 +49,8 @@ Use `--engine NAME=URL` to add a server outside Compose. The CLI accepts `postgr
 
 Remote servers require `--allow-remote`. For PostgreSQL, the host is the one libpq would use, including `host`, `hostaddr` and the `PG*` environment variables. Connection services and multiple hosts are refused. Each engine name and set of database connection settings must be unique. Different host names for one server can still pass the settings check.
 
-Each engine's answers are compared outside the timed interval with an in-memory model of the same data ([`queries.py`](../src/surrealdb_research/queries.py)), so a wrong answer is reported as a failed check rather than as a fast one. After every upsert, each written key must be stored exactly once, and its row must equal the written one in every field; a missing, duplicated or different row fails the check. In `concurrent-upserts`, a key's row may instead equal any of its committed writes, or its original row if none committed, and after the writers finish, before the next round restores a common state, an aggregate and a read must match a model of the state the engine ended in, and the restored rows must equal the common state; a wrong restore aborts the run. The reads that overlap other writers have no single correct answer and stay unchecked; the round's wall time, from the first request to the last answer, is recorded as phase `round`. When a row check, or the row count after a simulated day of `steady-state`, fails, every completed measurement of that search, round or day counts as a wrong answer; a wrong row count after loading aborts the run.
+## Correctness checks
+
+Each engine's answers are compared outside the timed interval with an in-memory model of the same data ([`queries.py`](../src/surrealdb_research/queries.py)). After every upsert, each written key must be stored exactly once with every field as written. In `concurrent-upserts`, a key's row may instead equal any of its committed writes, or its original row if none committed. After the writers finish, an aggregate and a read must match a model of the resulting state. The restored rows must then equal the common state before the next round. Reads that overlap writers have no single expected answer and stay unchecked.
+
+A failed row check or daily `steady-state` prune or row-count check marks every completed measurement of that search, round or day as a wrong answer. The prune check verifies that no route plan that has already arrived survives. A wrong row count after loading or a wrong concurrent restore aborts the run.
