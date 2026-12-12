@@ -52,7 +52,3 @@ Single-file scripts in [reproductions/](reproductions/) that need only `uv run <
 | [`text_error_frame.py`](reproductions/text_error_frame.py) | The Python SDK loses the message of a WebSocket text frame.                                                                       |
 
 Drafts of the corresponding upstream reports are in [docs/upstream/](docs/upstream/).
-
-## License
-
-[MIT](LICENSE).
