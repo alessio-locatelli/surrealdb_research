@@ -1,6 +1,7 @@
 import getpass
 import json
 from unittest.mock import AsyncMock
+from urllib.parse import quote
 
 import pytest
 from faker import Faker
@@ -244,25 +245,43 @@ def test_ambiguous_postgres_connections_are_rejected(url, message):
 
 
 @pytest.mark.parametrize(
-    "template",
+    ("template", "message"),
     [
-        "postgresql://user:{}@localhost/db?service=research",
-        "postgresql://localhost/db?password={}&service=research",
-        "postgresql://user:{}@localhost/db?host=a,b",
-        "postgresql://localhost/db?password={}&port=5432,5433",
-        "postgresql://user:{}@localhost/db?nonsense=1",
+        ("postgresql://user:{}@localhost/db?service=research", "connection services"),
+        ("postgresql://localhost/db?password={}&service=research", "connection services"),
+        ("postgresql://user:{}@localhost/db?host=a,b", "several hosts or ports"),
+        ("postgresql://localhost/db?password={}&port=5432,5433", "several hosts or ports"),
+        (
+            "postgresql://localhost/db?password={}&port=invalid",
+            "PostgreSQL port must be an integer",
+        ),
+        ("postgresql://user:{}@localhost/db?nonsense=1", "invalid PostgreSQL connection URL"),
+        ("postgresql://localhost/db?password={}%E0x", "invalid PostgreSQL connection URL"),
+        ("postgresql://user:{}\N{FULLWIDTH SOLIDUS}@localhost/db", "invalid connection URL"),
+    ],
+    ids=[
+        "service-userinfo",
+        "service-query",
+        "multi-host",
+        "multi-port",
+        "invalid-port",
+        "unknown-option",
+        "invalid-utf8",
+        "invalid-authority",
     ],
 )
-def test_rejected_engine_urls_do_not_print_passwords(template, capsys):
-    password = Faker().password()
+def test_rejected_engine_urls_do_not_print_passwords(template, message, capsys):
+    credential = "fake%E0x&=@"
+    encoded = quote(credential, safe="")
 
     with pytest.raises(SystemExit) as stopped:
-        main(["run", "roundtrip", "--engine", f"custom={template.format(password)}"])
+        main(["run", "roundtrip", "--engine", f"custom={template.format(encoded)}"])
 
     error = capsys.readouterr().err
     assert stopped.value.code == 2
-    assert "custom: " in error
-    assert password not in error
+    assert f"custom: {message}" in error
+    assert credential not in error
+    assert encoded not in error
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:18410", "memory://", "127.0.0.1:18410"])
