@@ -7,6 +7,7 @@ ROOT = Path(__file__).parent.parent
 DRAFT_SCRIPTS = {
     "surrealdb-concurrent-table-scan.md": ("truncated_scan.py", "concurrent_scan.py"),
     "surrealdb-bitmap-and-selectivity.md": ("bitmap_and.py",),
+    "surrealdb-bulk-upsert-batch-size.md": ("bulk_upsert.py",),
     "surrealdb-for-loop-index-comment.md": ("loop_index.py",),
     "surrealdb-py-decode-performance.md": ("sdk_decode.py",),
     "surrealdb-py-text-frame.md": ("text_error_frame.py",),

@@ -50,5 +50,6 @@ Single-file scripts in [reproductions/](reproductions/) that need only `uv run <
 | [`bitmap_and.py`](reproductions/bitmap_and.py)             | Index intersections that include non-selective indexes cost more than the best single index, and on 4.1.0 more than a table scan. |
 | [`sdk_decode.py`](reproductions/sdk_decode.py)             | The Python SDK's CBOR decoder dominates the client time of a 50,000-record read.                                                  |
 | [`text_error_frame.py`](reproductions/text_error_frame.py) | The Python SDK loses the message of a WebSocket text frame.                                                                       |
+| [`bulk_upsert.py`](reproductions/bulk_upsert.py)           | Large batches of duplicate-key updates on SurrealKV take more server time than smaller transactions updating the same rows.       |
 
-Drafts of the corresponding upstream reports are in [docs/upstream/](docs/upstream/).
+See [the upstream reporting criteria and drafts](docs/upstream/README.md#when-to-draft-a-report).
