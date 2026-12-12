@@ -21,16 +21,6 @@ uv run pytest --cov                        # needs the postgres and surrealdb-4.
 uv run surrealdb-research run roundtrip --engine postgres-18 --engine surrealdb-4.1 --scale tiny --repeats 3
 ```
 
-## Results
-
-`run` writes one JSON line per measurement to a new file `results/<start time>-<workload>.jsonl` (untracked), so an interrupted run keeps what it measured. `summarize` prints one or more such files as Markdown tables, with one row per run and configuration: rows of different runs are never pooled, even with equal settings, and a run given twice is refused; settings that are the same in every row are listed above the table. Latency statistics include only operations that completed and passed their check; each row counts failed executions, wrong answers and unchecked operations separately. Runs without a final `finished` record, such as interrupted ones, are left out of every table and named below them.
-
-The results file records the URL scheme, host, port and path for each engine and omits credentials and query parameters.
-
-### Round timing
-
-The `round` phase measures wall time from the start of the concurrent requests until all of them return, including reads that overlap writers. A `concurrent-upserts` round can contribute its wall time to the latency medians when all its operations complete and the post-round correctness checks pass, even though those overlapping reads remain unchecked.
-
 ## Workloads
 
 - [`roundtrip`](report.md#roundtrip) accepts `--response-rows` and `--scenario`. The scenarios are `insert` for new keys, `update` for repricing and `mixed` for half of each.
@@ -54,3 +44,21 @@ Remote servers require `--allow-remote`. For PostgreSQL, the host is the one lib
 Each engine's answers are compared outside the timed interval with an in-memory model of the same data ([`queries.py`](../src/surrealdb_research/queries.py)). After every upsert, each written key must be stored exactly once with every field as written. In `concurrent-upserts`, a key's row may instead equal any of its committed writes, or its original row if none committed. After the writers finish, an aggregate and a read must match a model of the resulting state. The restored rows must then equal the common state before the next round. Reads that overlap writers have no single expected answer and stay unchecked.
 
 A failed row check or daily `steady-state` prune or row-count check marks every completed measurement of that search, round or day as a wrong answer. The prune check verifies that no route plan that has already arrived survives. A wrong row count after loading or a wrong concurrent restore aborts the run.
+
+## Results
+
+`run` writes one JSON line per measurement to a new file named `<start time>-<workload>.jsonl` in `--output DIR`. Git ignores the default directory, `results/`. An interrupted run keeps what it measured. `summarize` prints one or more such files as Markdown tables, with one row per run and configuration: rows of different runs are never pooled, even with equal settings, and a run given twice is refused; settings that are the same in every row are listed above the table. Latency statistics include only operations that completed and passed their check; each row counts failed executions, wrong answers and unchecked operations separately. Runs without a final `finished` record, such as interrupted ones, are left out of every table and named below them.
+
+The results file records the URL scheme, host, port and path for each engine and omits credentials and query parameters.
+
+To summarize the [quick-start](#quick-start) output:
+
+```sh
+uv run surrealdb-research summarize results/*.jsonl
+```
+
+Pass the JSONL paths for the runs you want to compare, including files in subdirectories.
+
+### Round timing
+
+The `round` phase measures wall time from the start of the concurrent requests until all of them return, including reads that overlap writers. A `concurrent-upserts` round can contribute its wall time to the latency medians when all its operations complete and the post-round correctness checks pass, even though those overlapping reads remain unchecked.
