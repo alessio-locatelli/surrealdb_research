@@ -2,13 +2,7 @@
 
 ## When to draft a report
 
-Draft a new upstream report only when all three conditions hold:
-
-1. A standalone reproduction demonstrates a defect or avoidable performance problem on the [latest stable SurrealDB release](https://download.surrealdb.com/latest.txt).
-2. The same problem still reproduces on the development branch or its latest official build. Record the commit or full build version tested.
-3. A search of open and closed upstream issues and pull requests finds no existing report or fix for the same problem. Link to any matching report in the disposition.
-
-For SDK issues, apply the same criteria to the affected SDK's latest stable release and development branch.
+Draft a new report when a standalone example reproduces a defect or avoidable slowdown on the latest stable release and a recorded development revision, and a search of open and closed issues and pull requests finds no matching report or fix. Apply the same criteria to the affected SDK for SDK issues.
 
 ## Candidate dispositions
 
