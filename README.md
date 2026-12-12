@@ -6,4 +6,5 @@ On SurrealKV, [concurrent table scans can silently return incomplete results](do
 
 - [Research report and measurement records](docs/report.md)
 - [Upstream investigations](docs/upstream/README.md#reproductions)
+- [SurrealDB Earth feedback](docs/upstream/earth-feedback.md)
 - [Benchmark setup and CLI guide](docs/usage.md)

@@ -1,5 +1,7 @@
 # Upstream reports
 
+See [SurrealDB Earth feedback](earth-feedback.md) for observations and product requests from a trial on Earth Free.
+
 ## Reproductions
 
 Run a script with `uv run <script>` after reviewing the [database changes](../usage.md#database-changes).
@@ -59,5 +61,4 @@ The searches found no matching prior report for concurrent table scans, Python C
 - **Nested aggregate rejection.** In a replayed coverage query, `time::max(time::min([written_at + <duration> $window, time::floor(departure, 1d)]))` in a `GROUP BY` worked on 3.3.5 and returned "Invalid query: Nested aggregate functions are not supported" on 4.0.2, 4.1.0 and the nightly. The same holds for `math::min`, `math::max`, `array::min` and `array::max` with an array argument inside `math::max` or `math::sum`. The 4.x planner rejects aggregate functions inside aggregate arguments in `surrealdb/core/src/exec/planner/aggregate.rs`. The language test for [SurrealDB #3758](https://github.com/surrealdb/surrealdb/issues/3758) pins that rejection for `math::mean`, so this was treated as an intentional change. Compute the per-row value in a subquery or with `IF … ELSE … END`.
 - **Secondary-index write cost.** The [index comparison](../report.md#index-sets-and-record-ids) did not isolate a defect. Single-statement write overhead is already tracked in [SurrealDB #7744](https://github.com/surrealdb/surrealdb/issues/7744).
 - **Concurrent-upsert transaction conflicts.** The [failures by version](../report.md#concurrent-upserts) fell outside the stable-release reporting criterion.
-- **SurrealDB Earth limits, metering and observability.** Reserved for private product feedback.
 - **Benchmark workloads.** No proposal was drafted for the [SurrealDB benchmark suite](../report.md#how-this-compares-with-surrealdbs-benchmarks).

@@ -38,9 +38,11 @@ In November and December 2026, I measured a production workload on Surreal Cloud
 - A client with the application's latency would have shortened Neon's round trips. Nearly all of Neon's total time was round trips, transfer and client work. I did not determine how much transfer, batching or server load contributed to the gap.
 - On local servers with the replay's data, the application data-access layer's stage times for the three larger replayed searches added up to 0.99 to 1.09 times those of calling the SurrealDB SDK directly, within the run-to-run spread. For the smallest search it added about 10 to 40 ms.
 - On identical local servers with the replay data, one request's database work took about 60 ms on PostgreSQL and 1.1 to 1.3 s on SurrealDB 3.3.5.
-- The production request saved more rows than the smaller replay and fewer than the larger one. The replay used a smaller table, which can speed up upserts on either engine and may favour Neon. The different measurement methods support a comparison of magnitudes. The local [4.x bulk-update gains](#roundtrip) could narrow the hosted gap. Hosted SurrealDB 4.x and SurrealDB Earth's request-unit metering were outside the study.
+- The production request saved more rows than the smaller replay and fewer than the larger one. The replay used a smaller table, which can speed up upserts on either engine and may favour Neon. The different measurement methods support a comparison of magnitudes. The local [4.x bulk-update gains](#roundtrip) could narrow the hosted gap.
 
 So far, I prefer Neon for this workload because it replayed a full request's database work in less time than Surreal Cloud spent on the similar production request's upserts alone. I would welcome feedback on settings, plans or usage patterns that could change the comparison.
+
+I evaluated serverless SurrealDB 4.0.2 separately in a [personal trial on Earth Free](upstream/earth-feedback.md).
 
 ## Setup
 
