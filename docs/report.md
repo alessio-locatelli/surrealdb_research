@@ -35,7 +35,7 @@ So far, I prefer Neon for this workload because it replayed a full request's dat
 
 ## Setup
 
-Unless a sentence names another run, the measurements come from one run in the night from 2026-12-11 to 2026-12-12, on one workstation (8-thread AMD Ryzen 3 210, Linux 7.3, Podman 6.2.1), with the client on the same machine:
+Unless a result points to a different run, the workload timings come from the [main run](#measurement-records) on one workstation (8-thread AMD Ryzen 3 210, Linux 7.3, Podman 6.2.1), with the client on the same machine.
 
 | Server          | Image ([compose.yaml](../compose.yaml)) | Storage and durability                                    |
 | --------------- | --------------------------------------- | --------------------------------------------------------- |
@@ -44,15 +44,20 @@ Unless a sentence names another run, the measurements come from one run in the n
 | SurrealDB 4.0.2 | `surrealdb:v4.0.2`                      | SurrealKV, `sync=every`                                   |
 | SurrealDB 4.1.0 | `surrealdb:v4.1.0`                      | SurrealKV, `sync=every`                                   |
 
-Each server ran alone on 2 CPUs and 8 GiB and started the run on a new, empty data volume; the others were idle. SurrealDB 4.x opens `rocksdb:` paths with SurrealKV, so 3.3.5 against 4.x compares a version and a storage engine together, not either one alone.
+Only the server being measured was active. Each had 2 CPUs and 8 GiB. Disk-backed servers started with fresh, empty data volumes for the main run and, unless noted otherwise, for the standalone reproduction measurements. SurrealDB 4.x opens `rocksdb:` paths with SurrealKV, so 3.3.5 against 4.x compares a version and a storage engine together, not either one alone.
 
-The client is Python 3.15.2 with psycopg 3.3.9 (binary arrays and pipelined reads) and the SurrealDB Python SDK 3.0.0 over WebSocket (CBOR, query streaming on). Data comes from the generator in [`dataset.py`](../src/surrealdb_research/dataset.py) with seed 20261201: 120 stops of uneven density in 30 regions, route plans with a six-field natural key, 21 fields per record and a link of 110 to 630 characters. The `medium` scale holds 150,000 route plans (fingerprint `9b0bc1b8804e171e`).
+The client is Python 3.15.2 with psycopg 3.3.9 (binary arrays and pipelined reads) and the SurrealDB Python SDK 3.0.0 over WebSocket (CBOR, query streaming on). Data comes from the generator in [`dataset.py`](../src/surrealdb_research/dataset.py) with seed 20261201: 120 stops of uneven density in 30 regions, route plans with a six-field natural key, 21 fields per record and a link of 110 to 630 characters. The [`medium` dataset](usage.md#workloads) has fingerprint `9b0bc1b8804e171e`.
 
-A search uses the three busiest stops (`--hubs 3`) unless stated otherwise. Its coverage aggregate runs six `GROUP BY day` statements (departing and arriving per stop, on its corridors to the 115 to 117 stops of other regions, fresh rows, the next 30 days and a price cap); its upsert writes one autocommitted statement per 1,000 rows, in natural-key order on every engine; its read returns the three stops' itineraries, 11 fields of every fresh route plan (about 7,400 rows). Index sets are the same on every engine:
+A search uses the three busiest stops (`--hubs 3`) unless stated otherwise. Its coverage aggregate runs six `GROUP BY day` statements, one for departures and one for arrivals at each stop. The filters cover 115 to 117 stops in other regions, fresh rows, the next 30 days and a price cap. The upsert writes one autocommitted statement per 1,000 rows with [`--key-order sorted`](usage.md#key-order) unless a comparison specifies another setting. The read returns the three stops' itineraries, with 11 fields per fresh route plan (about 7,400 rows).
 
-- `key`: only the natural key (PostgreSQL primary key, SurrealDB unique index);
-- `stable`: the natural key plus `(origin, departing)` and `(destination, arriving)`;
-- `full`: the natural key plus `(origin, departing, written_at)` and `(destination, arriving, written_at)` in place of `stable`'s two, and `base_price`, `arrive_utc` and `depart_utc`; `written_at` and `base_price` change on every update.
+### Index configuration
+
+The same index set is used on every engine in a comparison.
+
+- `key` uses only the natural key. PostgreSQL implements it as a primary key.
+- `stable` adds `(origin, departing)` and `(destination, arriving)` to `key`.
+- `stable-written` adds `written_at` to both `stable` indexes, as confirmed by the follow-up setup records.
+- `full` adds indexes on `base_price`, `arrive_utc` and `depart_utc` to `stable-written`. Each update changes `written_at` and `base_price`.
 
 Times are medians of 10 searches after one warm-up, in milliseconds. A search's sum of phases adds its phases' client times; it leaves out the checks and the recording between phases, so it is not the end-to-end latency an application would see. "Server" is the planning and execution time that PostgreSQL's `pg_stat_statements` accumulates during a phase, or the sum of the `time` SurrealDB reports for each statement of a phase, failed attempts included; it excludes network transfer and client decoding. The two are measured differently, so server-time ratios between the engines indicate magnitudes rather than equal work. Every aggregate and read was compared with an in-memory model outside the timed interval, and after every upsert each written key had to be stored exactly once with every field as written. The exception is [concurrent upserts](#concurrent-upserts), whose overlapping reads have no single correct answer and were not checked. **Every check of every run below passed**, so the tables compare correct answers only.
 
