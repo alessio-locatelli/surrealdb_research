@@ -250,8 +250,8 @@ async def timed_phase[T](
     server_ms = answer.server_ms
     if server_ms is None and before is not None:
         after = await engine.server_clock_ms(slot)
-        assert after is not None
-        server_ms = after - before
+        if after is not None and after >= before:
+            server_ms = after - before
     return Phase(name, wall_ms, server_ms, answer.attempts, "ok", "skipped", ""), answer.value
 
 

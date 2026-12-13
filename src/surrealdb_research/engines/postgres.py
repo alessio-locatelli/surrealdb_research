@@ -110,9 +110,11 @@ _ITINERARIES: Final = {
     )
 }
 _SERVER_CLOCK: Final = (
-    "SELECT coalesce(sum(total_plan_time + total_exec_time), 0) FROM public.pg_stat_statements"
+    "SELECT (SELECT coalesce(sum(total_plan_time + total_exec_time), 0)"
+    " FROM public.pg_stat_statements"
     " WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())"
-    " AND query NOT LIKE '%%pg_stat_statements%%'"
+    " AND query NOT LIKE '%%pg_stat_statements%%'), stats_reset, dealloc"
+    " FROM public.pg_stat_statements_info"
 )
 
 
@@ -150,12 +152,13 @@ async def _translated(connection: psycopg.AsyncConnection) -> AsyncGenerator[Non
 
 
 class PostgresEngine:
-    __slots__ = ("_connections", "name", "url")
+    __slots__ = ("_clock_stats", "_connections", "name", "url")
 
     def __init__(self, name: str, url: str) -> None:
         self.name = name
         self.url = url
         self._connections: list[psycopg.AsyncConnection] = []
+        self._clock_stats: dict[int, tuple[object, ...]] = {}
 
     async def open(self, connections: PositiveInt) -> None:
         self._connections = [
@@ -169,6 +172,7 @@ class PostgresEngine:
         for connection in self._connections:
             await connection.close()
         self._connections = []
+        self._clock_stats.clear()
 
     async def _fetch(
         self, statement: str | sql.SQL | sql.Composed, *parameters: object
@@ -257,6 +261,11 @@ class PostgresEngine:
             await cursor.execute(_SERVER_CLOCK)
             row = await cursor.fetchone()
         assert row is not None
+        stats = row[1:]
+        previous = self._clock_stats.get(slot, stats)
+        self._clock_stats[slot] = stats
+        if stats != previous:
+            return None
         return float(row[0])
 
     async def coverage(self, slot: NonNegativeInt, request: CoverageRequest) -> Timed[Coverage]:
