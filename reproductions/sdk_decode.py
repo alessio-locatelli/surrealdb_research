@@ -12,6 +12,7 @@ import statistics
 import string
 import time
 from datetime import UTC, datetime, timedelta
+from operator import itemgetter
 from typing import Any
 
 import cbor2
@@ -111,6 +112,9 @@ async def main() -> None:
     parser.add_argument("--repeats", type=int, default=5)
     arguments = parser.parse_args()
     seeded = rows(arguments.rows, 1)
+    expected = [
+        {field: value for field, value in row.items() if value is not None} for row in seeded
+    ]
     connections = {
         streaming: await open_connection(arguments.url, streaming=streaming)
         for streaming in (True, False)
@@ -134,9 +138,17 @@ async def main() -> None:
             started = time.perf_counter()
             response = await connection.query_raw("SELECT * FROM route_plan;")
             walls[streaming].append(time.perf_counter() - started)
-            if len(response["result"][0]["result"]) != len(seeded):
-                raise SystemExit(f"streaming={streaming}: wrong number of rows")
-            servers[streaming].append(seconds_of(response["result"][0]["time"]))
+            statement_result = response["result"][0]
+            selected = sorted(
+                (
+                    {field: value for field, value in row.items() if field != "id"}
+                    for row in statement_result["result"]
+                ),
+                key=itemgetter("n"),
+            )
+            if selected != expected:
+                raise SystemExit(f"streaming={streaming}: selected rows differ from seeded rows")
+            servers[streaming].append(seconds_of(statement_result["time"]))
             frames[streaming] = list(connection.captured)
     for streaming in modes:
         profile = cProfile.Profile()
