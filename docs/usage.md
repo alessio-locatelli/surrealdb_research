@@ -27,27 +27,35 @@ uv run surrealdb-research run roundtrip --engine postgres-18 --engine surrealdb-
 - [`concurrent-reads`](report.md#concurrent-reads) and [`concurrent-upserts`](report.md#concurrent-upserts) accept `--searches` to set concurrency. For upserts, `--overlap` selects the fraction of shared response keys (0, 0.5 and 1 by default). PostgreSQL deadlocks are not retried.
 - [`steady-state`](report.md#steady-state) accepts `--cycles` to set the number of simulated days and `--refresh` to set the fraction to reprice.
 
-`--scale` selects `tiny` (2,000 rows), `small` (50,000), `medium` (150,000), or `large` (400,000). `--indexes` selects one of the [index sets](report.md#index-configuration). `--keying index` enforces the natural key with a unique index. `--keying record-id` uses the natural key as the SurrealDB record ID without a separate unique index on that key. Other common options include `--batch-rows`, `--hubs`, `--repeats`, `--warmup` and `--seed`. Argument parsing checks numeric ranges, including positive batch sizes, nonnegative warm-up counts and fractions from 0 to 1.
+`--scale` selects `tiny` (2,000 rows), `small` (50,000), `medium` (150,000), or `large` (400,000). `--indexes` selects one of the [index sets](report.md#index-configuration). `--keying index` enforces the natural key with a primary key on PostgreSQL or a unique index on SurrealDB. `--keying record-id` uses the natural key as the SurrealDB record ID and requires SurrealDB for every engine in the run. `--surreal-coverage-hub-index` restricts SurrealDB coverage queries to the origin or destination index and requires secondary indexes. Other common options include `--batch-rows`, `--hubs`, `--repeats`, `--warmup` and `--seed`.
 
 ### Key order
 
-The default, `--key-order sorted`, orders rows by natural key to reduce PostgreSQL deadlock risk from inconsistent lock ordering in overlapping upserts. Use `--key-order given` to write rows in response order.
+The default, `--key-order sorted`, orders rows by natural key to reduce PostgreSQL deadlock risk from inconsistent ordering of contested keys. `--key-order given` preserves generated response order, which places shared keys in the same order for every writer. For `concurrent-upserts`, `--key-order shuffled` independently shuffles each response using a deterministic per-round seed while retaining the same response contents.
 
 ## Custom database servers
 
-Use `--engine NAME=URL` to add a server outside Compose. The CLI accepts `postgresql://` and `postgres://` for PostgreSQL and `ws://` and `wss://` for SurrealDB. It rejects other schemes. Custom PostgreSQL servers require `shared_preload_libraries=pg_stat_statements` for server timing. Enable `pg_stat_statements.track_planning=on` to include planning time. The Compose service sets both.
+Use `--engine NAME=URL` to add a server outside Compose. The CLI accepts `postgresql://` and `postgres://` for PostgreSQL and `ws://` and `wss://` for SurrealDB. SurrealDB connections sign in as `root` with password `root` and need permissions to create and use the fixed `research` namespace and `workload` database and replace their table. The CLI has no overrides for those credentials or names.
+
+Custom PostgreSQL servers require `shared_preload_libraries=pg_stat_statements` for statement timings. Set `pg_stat_statements.track_planning=on` to include planning time. Use a database dedicated to the run because other sessions' statements in that database contribute to the counters. The runner drops a timing when it detects a statistics reset, an eviction, or a negative difference. A partial reset that leaves the aggregate increasing can escape detection. [PostgreSQL statement statistics](https://www.postgresql.org/docs/18/pgstatstatements.html)
 
 Remote servers require `--allow-remote`. For PostgreSQL, the host is the one libpq would use, including `host`, `hostaddr` and the `PG*` environment variables. Connection services and multiple hosts are refused. Each engine name and set of database connection settings must be unique. Different host names for one server can still pass the settings check.
 
 ## Correctness checks
 
-Each engine's answers are compared outside the timed interval with an in-memory model of the same data ([`queries.py`](../src/surrealdb_research/queries.py)). After every upsert, each written key must be stored exactly once with every field as written. In `concurrent-upserts`, a key's row may instead equal any of its committed writes, or its original row if none committed. After the writers finish, an aggregate and a read must match a model of the resulting state. The restored rows must then equal the common state before the next round. Reads that overlap writers have no single expected answer and stay unchecked.
+The runner compares answers with an [in-memory model](../src/surrealdb_research/queries.py) outside the timed intervals. After a sequential upsert, each written key must be stored exactly once with every field as written. For `concurrent-upserts`, each key must equal an acknowledged write, or its original row if none committed. The final rows must also admit an ordering of acknowledged batches that preserves each writer's batch order. After all writers finish, the table count must match, and fresh coverage and itinerary queries must match the model advanced to the verified final rows.
 
-A failed row check or daily `steady-state` prune or row-count check marks every completed measurement of that search, round or day as a wrong answer. The prune check verifies that no route plan that has already arrived survives. A wrong row count after loading or a wrong concurrent restore aborts the run.
+The runner checks reads taken during an upsert round against unaffected rows, original values and writes acknowledged anywhere in the round. The itinerary check rejects missing unaffected rows, extra or ineligible versions, and duplicate keys. Coverage checks bound each day's count and minimum price. The bounds allow a write that commits later than the read and can accept a combination that never appeared in a single snapshot.
+
+After checking a round, the runner reconciles the table to a deterministic common state. It writes the last generated writer's value for each key even if that writer's measured write failed. The runner checks those rows and the table count before proceeding to another round. This keeps the inputs comparable across engines at the next round. The intervening reads and writes can affect caches.
+
+A failed row check or daily `steady-state` prune or row-count check marks the affected search, round or day as a wrong answer. The prune check verifies that no route plan with an arrival before the cutoff survives. A wrong row count after loading or a failed reconciliation aborts the run.
 
 ## Results
 
-`run` writes one JSON line per measurement to a new file named `<start time>-<workload>.jsonl` in `--output DIR`. Git ignores the default directory, `results/`. An interrupted run keeps what it measured. `summarize` prints one or more such files as Markdown tables, with one row per run and configuration: rows of different runs are never pooled, even with equal settings, and a run given twice is refused; settings that are the same in every row are listed above the table. Latency statistics include only operations that completed and passed their check; each row counts failed executions, wrong answers and unchecked operations separately. Runs without a final `finished` record, such as interrupted ones, are left out of every table and named below them.
+`run` writes one JSON line per measurement to a new file named `<start time>-<workload>.jsonl` in `--output DIR`. Git ignores the default directory, `results/`. An interrupted run keeps what it measured. `summarize` groups records by run and configuration, refuses duplicate input runs, and lists constant settings above the table. Latency medians include only completed operations with a passing check. The table gives the number and median wall time of failed operations separately. Runs without a final `finished` record appear below the comparative tables with their recorded termination status and any correctness failures.
+
+For published measurements, run from a clean source checkout. Records include the full Git commit, a dirty marker when there are local changes and the SHA-256 of the available lockfile. Keep the invocation, image digests and raw output together.
 
 The results file records the URL scheme, host, port and path for each engine and omits credentials and query parameters.
 
@@ -61,4 +69,4 @@ Pass the JSONL paths for the runs you want to compare, including files in subdir
 
 ### Round timing
 
-The `round` phase measures wall time from the start of the concurrent requests until all of them return, including reads that overlap writers. A `concurrent-upserts` round can contribute its wall time to the latency medians when all its operations complete and the post-round correctness checks pass, even though those overlapping reads remain unchecked.
+The `round` phase measures wall time from the start of the concurrent requests until all return, including reads that overlap writers. A `concurrent-upserts` round contributes its time to the latency medians when all its operations complete and the round checks pass. Overlapping reads remain ineligible for the individually verified latency medians because their checks cover invariants instead of an exact answer.

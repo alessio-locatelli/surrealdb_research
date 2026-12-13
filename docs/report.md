@@ -7,11 +7,11 @@ How do PostgreSQL and SurrealDB behave when an application does more than single
 ## Findings
 
 - I would investigate [concurrent table scans on SurrealKV](#correctness) first because they can report success while silently omitting rows.
-- Bulk updates improved most from SurrealDB 3.3.5 to 4.x in the [roundtrips](#roundtrip), and PostgreSQL still had the lowest total time across the measured phases.
-- The [coverage aggregate](#roundtrip) accounts for the largest share of SurrealDB 4.x server time, and using only the selective index reduces that cost.
+- Bulk updates showed the largest improvement in the [roundtrips](#roundtrip) from SurrealDB 3.3.5 with RocksDB to 4.x with SurrealKV. PostgreSQL had the lowest total wall time across the measured phases.
+- The [coverage aggregate](#roundtrip) accounts for the largest share of SurrealDB 4.x reported statement time with the default planner. A standalone aggregate test cut that time by using only the selective index.
 - In the [index-set comparison](#index-sets-and-record-ids), indexing `written_at` reduced read server time and raised update server time on SurrealDB.
 - The [batching tests](#rows-per-statement) show that splitting large duplicate-key updates saves server time on SurrealKV when the smaller statements commit separately.
-- The [overlapping-upsert tests](#concurrent-upserts) saw conflicts on SurrealDB 3.3.5 and completed without conflicts on 4.0.2 and 4.1.0.
+- The [overlapping-upsert tests](#concurrent-upserts) saw conflicts on SurrealDB 3.3.5 with RocksDB and completed without conflicts on 4.0.2 and 4.1.0 with SurrealKV.
 - The [CBOR decoder](#client-cost) accounts for most of the Python SDK's client time on a bulk read.
 - The tested SurrealDB 4.x releases used [table scans inside `FOR` loops](#planner-regression-inside-loops) for lookups that used a composite index on 3.3.5.
 
@@ -19,9 +19,19 @@ See the [hosted-service observations](#background-my-experience-with-hosted-serv
 
 ## Correctness
 
-The minimal reproduction triggered the scan defect on SurrealDB 4.1.0 and the [initial nightly](upstream/README.md#candidate-dispositions). On 4.0.2 it appeared only in the wider-record reproduction. In 91 of 100 rounds on 4.1.0, the first of three identical `SELECT VALUE n FROM t` queries sent at once on one connection returned 256 of 2,000 records. Sequential queries, index scans, the memory engine and 3.3.5 (RocksDB or SurrealKV) returned complete results in the trials. See the [scan reproductions](upstream/README.md#concurrent-table-scans).
+The [scan reproductions](upstream/README.md#concurrent-table-scans) observed successful responses that were missing rows. Each number below is the count of rounds with a wrong result out of 100. The minimal scan uses three identical queries over 2,000 records. Its first concurrent query on one connection omitted 1,744 rows in each affected round. The wider scan uses six queries over 20,000 records. [Public reproduction results and image digests](https://github.com/surrealdb/surrealdb/issues/7765)
 
-The [concurrent workloads](#concurrency) showed no evidence of this defect. With [`full` indexes](#index-configuration), `EXPLAIN` showed bitmap index scans and no `TableScan` for the coverage and itinerary statements of the 12 busiest stops, which cover every stop those workloads searched. The [plan probe](../scripts/explain_plans.py) ran on 3.3.5, 4.0.2 and 4.1.0 against a freshly loaded `small` table at the first search's time. It did not inspect the evolving tables of the benchmark runs. Concurrent upserts use the unique index. The configurations that scan the table, with only the natural key or the record id, ran one search at a time. Applications issuing concurrent table scans on the affected configurations should verify completeness or avoid that plan.
+| Server and storage               | Minimal, one WebSocket | Wider, one WebSocket | Wider, six WebSockets | Wider, HTTP |
+| -------------------------------- | ---------------------: | -------------------: | --------------------: | ----------: |
+| 4.0.2, SurrealKV                 |                      0 |                   23 |                    11 |          12 |
+| 4.1.0, SurrealKV                 |                     91 |                   29 |                    14 |          10 |
+| Initial 4.2.0 nightly, SurrealKV |                     91 |                    — |                     — |           — |
+| 4.0.2 and 4.1.0, memory          |                      0 |                    0 |                     0 |           0 |
+| 3.3.5, RocksDB or SurrealKV      |                      0 |                    0 |                     0 |           0 |
+
+The sequential controls returned full results. The wider indexed controls on 4.0.2 and 4.1.0 also returned full results in the tested WebSocket modes. The affected runs used `TableScan` on SurrealKV. Its role in the underlying defect remains unknown. Other index-access paths are outside the scope of the indexed controls.
+
+The [historical concurrent-read workload](#concurrent-reads) and the checks after writers finished returned complete results. The historical upsert benchmark did not verify answers from reads that overlapped writers. With [`full` indexes](#index-configuration), the [plan probe](../scripts/explain_plans.py) showed bitmap index scans for coverage and itinerary statements at the 12 busiest stops on 3.3.5, 4.0.2 and 4.1.0. That probe used a freshly loaded `small` table at the first search's time. With only the natural key or record ID, the workload ran one search at a time.
 
 ## Background: my experience with hosted services
 
@@ -38,7 +48,7 @@ In November and December 2026, I measured a production workload on Surreal Cloud
 - A client with the application's latency would have shortened Neon's round trips. Nearly all of Neon's total time was round trips, transfer and client work. I did not determine how much transfer, batching or server load contributed to the gap.
 - On local servers with the replay's data, the application data-access layer's stage times for the three larger replayed searches added up to 0.99 to 1.09 times those of calling the SurrealDB SDK directly, within the run-to-run spread. For the smallest search it added about 10 to 40 ms.
 - On identical local servers with the replay data, one request's database work took about 60 ms on PostgreSQL and 1.1 to 1.3 s on SurrealDB 3.3.5.
-- The production request saved more rows than the smaller replay and fewer than the larger one. The replay used a smaller table, which can speed up upserts on either engine and may favour Neon. The different measurement methods support a comparison of magnitudes. The local [4.x bulk-update gains](#roundtrip) could narrow the hosted gap.
+- The production request saved more rows than the smaller replay and fewer than the larger one. The replay used a smaller table, which can speed up upserts on either engine. Production spans and Neon server statement statistics cover different parts of a request. The measurements leave the individual effects of service, engine, configuration and network path unresolved.
 
 So far, I prefer Neon for this workload because it replayed a full request's database work in less time than Surreal Cloud spent on the similar production request's upserts alone. I would welcome feedback on settings, plans or usage patterns that could change the comparison.
 
@@ -48,18 +58,20 @@ I evaluated serverless SurrealDB 4.0.2 separately in a [personal trial on Earth 
 
 Unless a result points to a different run, the workload timings come from the [main run](#measurement-records) on one workstation (8-thread AMD Ryzen 3 210, Linux 7.3, Podman 6.2.1), with a single client process on the same machine.
 
-| Server          | Image ([compose.yaml](../compose.yaml)) | Storage and durability                                    |
+| Server          | Image ([compose.yaml](../compose.yaml)) | Requested storage settings                                |
 | --------------- | --------------------------------------- | --------------------------------------------------------- |
 | PostgreSQL 18.7 | `postgres:18.7-trixie`                  | `fsync=on`, `synchronous_commit=on`, `shared_buffers=2GB` |
 | SurrealDB 3.3.5 | `surrealdb:v3.3.5`                      | RocksDB, `sync=every`                                     |
 | SurrealDB 4.0.2 | `surrealdb:v4.0.2`                      | SurrealKV, `sync=every`                                   |
 | SurrealDB 4.1.0 | `surrealdb:v4.1.0`                      | SurrealKV, `sync=every`                                   |
 
-Only the server being measured was active. Each had 2 CPUs and 8 GiB. Disk-backed servers started with fresh, empty data volumes for the main run and, unless noted otherwise, for the standalone reproduction measurements. SurrealDB 4.x opens `rocksdb:` paths with SurrealKV, so 3.3.5 against 4.x compares a version and a storage engine together, not either one alone.
+Only the server being measured was active. Each had 2 CPUs and 8 GiB. Disk-backed servers started with fresh, empty data volumes for the main run and, unless noted otherwise, for the standalone reproduction measurements. The main 3.3.5 versus 4.x comparison changes both version and storage engine. PostgreSQL's `synchronous_commit=on` waits for local WAL flush with this configuration. The SurrealKV adapters in the tested 4.x releases select immediate durability when both the datastore and the caller request sync. The 4.1.0 server reported the datastore mode as `every transaction commit` at startup. The workload compares the deployed configurations without establishing equivalent crash durability. [PostgreSQL WAL settings](https://www.postgresql.org/docs/18/runtime-config-wal.html) · [4.0.2 adapter](https://docs.rs/crate/surrealdb-kvs-surrealkv/4.0.2/source/src/lib.rs#257) · [4.1.0 adapter](https://docs.rs/crate/surrealdb-kvs-surrealkv/4.1.0/source/src/lib.rs#257)
 
 The client is Python 3.15.2 with psycopg 3.3.9 (binary arrays and pipelined reads) and the SurrealDB Python SDK 3.0.0 over WebSocket (CBOR, query streaming on). Data comes from the generator in [`dataset.py`](../src/surrealdb_research/dataset.py) with seed 20261201: 120 stops of uneven density in 30 regions, route plans with a six-field natural key, 21 fields per record and a link of 110 to 630 characters. The [`medium` dataset](usage.md#workloads) has fingerprint `9b0bc1b8804e171e`.
 
-A search uses the three busiest stops (`--hubs 3`) unless stated otherwise. Its coverage aggregate runs six `GROUP BY day` statements, one for departures and one for arrivals at each stop. The filters cover 115 to 117 stops in other regions, fresh rows, the next 30 days and a price cap. The upsert writes one autocommitted statement per 1,000 rows with [`--key-order sorted`](usage.md#key-order) unless a comparison specifies another setting. The read returns the three stops' itineraries, with 11 fields per fresh route plan (about 7,400 rows).
+A search uses the three busiest stops (`--hubs 3`) unless stated otherwise. Each coverage phase runs six `GROUP BY day` statements, one for each hub and direction. Coverage returns the count and lowest base price of qualifying route plans for each local departure date. The application uses this kind of result to determine which searches already have usable offers and which need a provider request. For example, an arrival-direction coverage row dated 10 December with a count of three and minimum of €85 describes three eligible routes departing on that date. A route leaving on 10 December and arriving the next day still belongs to 10 December.
+
+Coverage requires `written_at` at or after two days before the reference time, a price of at most €400, a counterpart stop in another region, and a departure on one of 30 local dates starting with tomorrow. The counterpart filter lists 115 to 117 stops for each default hub. The generator sets `departing` for local departures before 15:00 and `arriving` for local arrivals from 11:00 onward. These synthetic timing flags approximate direction eligibility. The stored-itinerary read uses the same flags, an inclusive UTC departure window from the reference time through 30 days later, and a freshness cutoff 12 hours before the reference time. It projects 11 fields per route plan and returns about 7,400 rows across the six hub-and-direction groups for the initial `medium` snapshot at the reference time. The upsert writes one autocommitted statement per 1,000 rows with [`--key-order sorted`](usage.md#key-order) unless a comparison specifies another setting. See the [PostgreSQL queries](../src/surrealdb_research/engines/postgres.py) and [SurrealQL queries](../src/surrealdb_research/engines/surreal.py).
 
 ### Index configuration
 
@@ -72,52 +84,58 @@ The same index set is used on every engine in a comparison.
 
 ### Timing and verification
 
-Unless otherwise stated, times are medians of 10 searches after one warm-up, in milliseconds. A search's sum of phases covers only the timed client phases and excludes the benchmark's checks and recording between them. End-to-end application latency requires a separate measurement of the entire request. "Server" is the planning and execution time that PostgreSQL's `pg_stat_statements` accumulates, or the sum of the `time` SurrealDB reports for each statement, failed attempts included. These times exclude network transfer and client decoding. The two measurement methods support comparisons of magnitude. All [correctness checks](usage.md#correctness-checks) passed. The timing tables include only the operations eligible under the [summary rules](usage.md#results).
+Unless otherwise stated, times are medians of 10 searches after one warm-up, in milliseconds. The total phase time adds each search's timed wall intervals before taking the median. The displayed phase medians can add up to a different value. Untimed checks, recording and reconciliation run between requests and can change the cache and working set for later requests.
+
+All 16 invocations in the [11–12 December archive](#measurement-records) completed without a recorded correctness failure. The records distinguish passing checks from phases with unchecked results, including reads that overlapped writers.
+
+Values in parentheses are engine-reported statement times. PostgreSQL reports a database-wide delta of planning and execution statistics from `pg_stat_statements`. SurrealDB reports the sum of statement durations returned by its API. A successful SurrealDB operation can include times from failed attempts that returned statement durations. Exhausted or untimed attempts may contribute only to wall time. The instruments have different boundaries for planning, commit, result handling and failures. Compare client wall times across engines and use statement times to locate expensive phases within each engine. See the [summary rules](usage.md#results) for which operations enter the medians. [PostgreSQL statement statistics](https://www.postgresql.org/docs/18/pgstatstatements.html)
 
 ## Roundtrip
 
 `full` indexes, `medium` dataset, client time (server time). Each run measures the `insert` scenario and then the `update` scenario on the same evolving table, with one continuing simulated clock, so the update rows show updates on the table the inserts grew rather than an isolated treatment:
 
-| Response          | Scenario | Engine          |  Coverage |        Upsert | Coverage again |        Read | Sum of phases |
-| ----------------- | -------- | --------------- | --------: | ------------: | -------------: | ----------: | ------------: |
-| 1,000 route plans | insert   | PostgreSQL 18.7 |   44 (43) |       31 (16) |        45 (44) |     56 (39) |           176 |
-|                   |          | SurrealDB 3.3.5 | 474 (471) |     192 (153) |      458 (456) |   395 (319) |         1,523 |
-|                   |          | SurrealDB 4.0.2 | 332 (330) |      102 (62) |      319 (317) |   415 (312) |         1,177 |
-|                   |          | SurrealDB 4.1.0 | 391 (389) |       86 (53) |      397 (396) |   384 (271) |         1,255 |
-|                   | update   | PostgreSQL 18.7 |   46 (45) |       49 (22) |        51 (50) |     78 (54) |           232 |
-|                   |          | SurrealDB 3.3.5 | 446 (444) | 1,624 (1,584) |      438 (437) |   464 (348) |         2,948 |
-|                   |          | SurrealDB 4.0.2 | 373 (371) |     178 (134) |      367 (365) |   563 (393) |         1,487 |
-|                   |          | SurrealDB 4.1.0 | 459 (457) |     153 (119) |      450 (448) |   486 (322) |         1,562 |
-| 5,000 route plans | insert   | PostgreSQL 18.7 |   53 (52) |      152 (82) |        57 (56) |    113 (74) |           382 |
-|                   |          | SurrealDB 3.3.5 | 559 (557) |     973 (770) |      533 (530) |   770 (581) |         2,825 |
-|                   |          | SurrealDB 4.0.2 | 431 (429) |     520 (317) |      445 (444) |   849 (654) |         2,245 |
-|                   |          | SurrealDB 4.1.0 | 513 (512) |     453 (291) |      541 (539) |   791 (494) |         2,348 |
-|                   | update   | PostgreSQL 18.7 |   69 (68) |      188 (98) |        74 (73) |   183 (102) |           503 |
-|                   |          | SurrealDB 3.3.5 | 759 (757) | 8,305 (8,090) |      755 (753) | 1,343 (815) |        11,242 |
-|                   |          | SurrealDB 4.0.2 | 670 (667) |     882 (675) |      675 (673) | 1,331 (886) |         3,583 |
-|                   |          | SurrealDB 4.1.0 | 801 (799) |     775 (609) |      802 (800) | 1,314 (710) |         3,650 |
+| Response          | Scenario | Engine          |  Coverage |        Upsert | Coverage again |        Read | Median total phase time |
+| ----------------- | -------- | --------------- | --------: | ------------: | -------------: | ----------: | ----------------------: |
+| 1,000 route plans | insert   | PostgreSQL 18.7 |   44 (43) |       31 (16) |        45 (44) |     56 (39) |                     176 |
+|                   |          | SurrealDB 3.3.5 | 474 (471) |     192 (153) |      458 (456) |   395 (319) |                   1,523 |
+|                   |          | SurrealDB 4.0.2 | 332 (330) |      102 (62) |      319 (317) |   415 (312) |                   1,177 |
+|                   |          | SurrealDB 4.1.0 | 391 (389) |       86 (53) |      397 (396) |   384 (271) |                   1,255 |
+|                   | update   | PostgreSQL 18.7 |   46 (45) |       49 (22) |        51 (50) |     78 (54) |                     232 |
+|                   |          | SurrealDB 3.3.5 | 446 (444) | 1,624 (1,584) |      438 (437) |   464 (348) |                   2,948 |
+|                   |          | SurrealDB 4.0.2 | 373 (371) |     178 (134) |      367 (365) |   563 (393) |                   1,487 |
+|                   |          | SurrealDB 4.1.0 | 459 (457) |     153 (119) |      450 (448) |   486 (322) |                   1,562 |
+| 5,000 route plans | insert   | PostgreSQL 18.7 |   53 (52) |      152 (82) |        57 (56) |    113 (74) |                     382 |
+|                   |          | SurrealDB 3.3.5 | 559 (557) |     973 (770) |      533 (530) |   770 (581) |                   2,825 |
+|                   |          | SurrealDB 4.0.2 | 431 (429) |     520 (317) |      445 (444) |   849 (654) |                   2,245 |
+|                   |          | SurrealDB 4.1.0 | 513 (512) |     453 (291) |      541 (539) |   791 (494) |                   2,348 |
+|                   | update   | PostgreSQL 18.7 |   69 (68) |      188 (98) |        74 (73) |   183 (102) |                     503 |
+|                   |          | SurrealDB 3.3.5 | 759 (757) | 8,305 (8,090) |      755 (753) | 1,343 (815) |                  11,242 |
+|                   |          | SurrealDB 4.0.2 | 670 (667) |     882 (675) |      675 (673) | 1,331 (886) |                   3,583 |
+|                   |          | SurrealDB 4.1.0 | 801 (799) |     775 (609) |      802 (800) | 1,314 (710) |                   3,650 |
 
-- For 5,000-route-plan updates, 4.x uses roughly 12 to 13 times less server time and 9 to 11 times less client time than 3.3.5. On 4.1.0 an upsert still takes 3.2 to 6.2 times PostgreSQL's server time. Across the tested searches with `full` indexes, PostgreSQL completes the timed phases about 6 to 7 times faster than 4.x. For a 5,000-route-plan update on 4.1.0, the two aggregates account for about half the gap, the read for a third and the upsert for the rest.
-- The coverage aggregate on 4.x uses 7 to 12 times PostgreSQL's server time. On 3.3.5, updates take more server time than coverage. In this run 4.1.0's aggregate took about 1.2 times 4.0.2's server time in every cell. In earlier runs on reused data volumes, the 1,000-route-plan insert comparison gave 397 against 422 ms, 516 against 327 ms and 447 against 360 ms. SurrealDB intersects every indexed conjunct, including `base_price <= 400`, which matches most rows. On 4.1.0 and the initial nightly, it also expands the `IN` list of about 115 stops into one index scan per stop. The default plan and `WITH INDEX` returned the same aggregates. Their median server times were 333 and 102 ms on 4.1.0, 313 and 136 ms on 4.0.2, and 347 and 163 ms on 3.3.5 (seven runs of six statements on a freshly loaded `medium` table, [`coverage_with_index.py`](../scripts/coverage_with_index.py)). See the [coverage planner reproduction](upstream/README.md#coverage-planner).
+- For 5,000-route-plan updates, the two 4.x SurrealKV configurations used about one tenth of 3.3.5 RocksDB's upsert wall time. The 4.1.0 update still took 3.1 to 4.1 times PostgreSQL's upsert wall time. Across the tested searches with `full` indexes, PostgreSQL completed the timed phases about 6 to 7 times faster than 4.x. For a 5,000-route-plan update on 4.1.0, the two aggregates account for about half the wall-time gap, the read for a third and the upsert for the rest.
+- The coverage aggregate on 4.x took 7 to 12 times PostgreSQL's wall time. On 3.3.5, updates took more wall time than coverage. In this run 4.1.0's aggregate took about 1.2 times 4.0.2's reported statement time in every cell. In earlier runs on reused data volumes, the 1,000-route-plan insert comparison gave 397 against 422 ms, 516 against 327 ms and 447 against 360 ms. The SurrealDB plan intersected indexed predicates, including `base_price <= 400`, which matches most rows. On 4.1.0 and the initial nightly, it also expanded the `IN` list of about 115 stops into one index scan per stop. The default plan and `WITH INDEX` returned the same aggregates. Their median statement times were 333 and 102 ms on 4.1.0, 313 and 136 ms on 4.0.2, and 347 and 163 ms on 3.3.5 (seven runs of six statements on a freshly loaded `medium` table, [`coverage_with_index.py`](../scripts/coverage_with_index.py)). See the [coverage planner reproduction](upstream/README.md#coverage-planner).
 - **Reads spend much of their time in the client.** With `stable` indexes, the 4.1.0 read in the 5,000-route-plan update takes 1,243 ms, of which 340 ms is server time. See [client profiling](#client-cost).
+
+The [13 December storage control](#measurement-records) ran 1,000-row updates against the same `small` snapshot with one warm-up and five measured searches. On 3.3.5, median upsert wall time was 1,747 ms with RocksDB and 211 ms with SurrealKV. On 4.1.0 with SurrealKV it was 151 ms. The corresponding total phase medians were 2,244, 655 and 741 ms. Changing storage on 3.3.5 accounts for much of the observed upsert difference in this control. The historical comparison used a larger dataset.
 
 ### Index sets and record ids
 
-This comparison uses 5,000-route-plan responses and reports client time (server time). See the [roundtrip table](#roundtrip) for the `full` index results. PostgreSQL's times change little with the index set. SurrealDB's coverage changes most.
+This comparison uses 5,000-route-plan responses and reports wall time (reported statement time). The [table generator](../scripts/index_comparison_table.py) reads the archived records and rounds each median to the nearest millisecond. See the [roundtrip table](#roundtrip) for the `full` index results. PostgreSQL's times change little with the index set. SurrealDB's coverage changes most.
 
-| Indexes  | Engine          | Insert: coverage | Insert: upsert | Update: coverage | Update: upsert | Update: sum of phases |
-| -------- | --------------- | ---------------: | -------------: | ---------------: | -------------: | --------------------: |
-| `key`    | PostgreSQL 18.7 |          54 (54) |        94 (34) |          67 (66) |       105 (42) |                   430 |
-|          | SurrealDB 4.0.2 |        444 (442) |      382 (183) |        560 (555) |      495 (290) |                 3,032 |
-|          | SurrealDB 4.1.0 |        878 (876) |      354 (192) |    1,447 (1,444) |      453 (283) |                 4,914 |
-| `stable` | PostgreSQL 18.7 |          56 (54) |       105 (45) |          66 (65) |       114 (47) |                   431 |
-|          | SurrealDB 4.0.2 |        236 (231) |      455 (253) |        278 (276) |      524 (312) |                 2,350 |
-|          | SurrealDB 4.1.0 |        501 (499) |      412 (247) |        577 (575) |      472 (302) |                 2,861 |
+| Indexes  | Engine          | Insert coverage | Insert upsert | Update coverage | Update upsert | Update total phase time |
+| -------- | --------------- | --------------: | ------------: | --------------: | ------------: | ----------------------: |
+| `key`    | PostgreSQL 18.7 |         55 (54) |       93 (34) |         67 (65) |      105 (42) |                     430 |
+|          | SurrealDB 4.0.2 |       444 (442) |     382 (183) |       560 (555) |     495 (290) |                   3,032 |
+|          | SurrealDB 4.1.0 |       878 (876) |     354 (192) |   1,447 (1,444) |     453 (283) |                   4,914 |
+| `stable` | PostgreSQL 18.7 |         56 (55) |      105 (45) |         66 (65) |      114 (47) |                     431 |
+|          | SurrealDB 4.0.2 |       236 (231) |     455 (253) |       278 (276) |     524 (312) |                   2,350 |
+|          | SurrealDB 4.1.0 |       501 (499) |     412 (247) |       577 (575) |     472 (302) |                   2,861 |
 
 - The `full` set roughly doubles update server time over `stable` on PostgreSQL and SurrealDB 4.1.0. On SurrealDB it also makes coverage slower because of the index intersections above. This compares whole [index configurations](#index-configuration). `full` widens the read indexes and adds indexes on arrival and departure timestamps, which these updates leave unchanged. The follow-up below isolates `written_at`. With `stable` indexes on 4.0.2, an update search takes the least time of the SurrealDB configurations tested here.
 - With only the natural key, the arriving statements can use the unique index because it starts with `origin`. For the `IN` filter on that field, `EXPLAIN` shows a `UnionIndexScan` of one `IndexScan` per stop on 4.1.0. The `TableScan` used by 4.0.2 is faster here.
 - The [follow-up run](#measurement-records) compared `stable` and `stable-written` using the same response size and scenario order as the 5,000-route-plan roundtrips. The difference in SurrealDB's update server time was about 60 %. The two sets took 315 and 508 ms on 4.0.2, 296 and 477 ms on 4.1.0, and 48 and 66 ms on PostgreSQL. Insert times changed little (225 and 230, 226 and 215, and 50 and 58 ms respectively). The plans kept their shape when the plan probe varied `--indexes`. For the update searches' reads, which filter on `written_at`, the server times were 443 and 269 ms on 4.0.2 and 321 and 224 ms on 4.1.0. Their client times stayed at about 1.25 s on 4.0.2 and 1.27 s on 4.1.0. The `stable` run started on battery power; against the same configuration in the main run, its update searches' upsert and coverage server times stayed within 5 %, and its insert searches' within 12 %. In an application replay of mine on 4.0.2, removing the write timestamp from the same two kinds of read index lowered the median save time of two update searches from 499 to 429 ms and from 2.04 to 1.62 s.
-- With `--keying record-id` and `full` indexes, inserts and updates take 332 and 648 ms of server time on 4.1.0, close to the times with the unique index. With only the record ID, coverage has no index to start from.
+- With `--keying record-id` and `full` indexes, inserts and updates take 332 and 648 ms of server time on 4.1.0, close to the times with the unique index. This changes the record identity while keeping the same bulk insert, coverage, itinerary and field-based verification queries. Direct reads or writes addressed by known record IDs were outside this comparison. With only the record ID, coverage has no index to start from.
 
 ### Rows per statement
 
@@ -135,7 +153,8 @@ The follow-up varies the statement size for the same 5,000-route-plan responses 
 |                    |                                    | SurrealDB 4.0.2 |      512 (323) |  2,016 (1,819) |
 |                    |                                    | SurrealDB 4.1.0 |      439 (271) |  2,016 (1,846) |
 
-- On 4.0.2 and 4.1.0, one 5,000-row update statement took 2.3 to 2.6 times the client time and 2.7 to 3.0 times the server time of five 1,000-row statements. Insert times changed little, and PostgreSQL's upserts got faster. In the [standalone SurrealKV test](upstream/README.md#bulk-upsert-batching) on 4.1.0 and `4.2.0-nightly+20261211.ea14131`, the server-time ratio was 2.3 when the five statements committed separately. In a single transaction, five statements were as slow as one. Repeated savepoint rollbacks over a growing write set are a possible explanation from reading the source.
+- On 4.0.2 and 4.1.0, one 5,000-row update statement took 2.3 to 2.6 times the client time and 2.7 to 3.0 times the server time of five 1,000-row statements. Insert times changed little, and PostgreSQL's upserts got faster. In the [standalone SurrealKV test](upstream/README.md#bulk-upsert-batching) on 4.1.0 and `4.2.0-nightly+20261211.ea14131`, the server-time ratio was 2.3 when the five statements committed separately. In a single transaction, five statements were as slow as one.
+- SurrealDB 4.1.0 first attempts to create the row. On a duplicate it rolls back to a savepoint and retries as an update. The SurrealKV 1.4.0 rollback walks the pending write set, so later rows can cost more when more writes have accumulated. Separate commits bound the write set. The study measured statement times and did not profile the rollback contribution. [Insert retry path](https://docs.rs/crate/surrealdb-core/4.1.0/source/src/exec/vm/ir_lower/write_stmt.rs#347) · [SurrealKV rollback](https://docs.rs/crate/surrealkv/1.4.0/source/src/transaction.rs#1542)
 - 512-row statements took 9 to 11 % less server time than 1,000-row ones for updates on 4.x, and 11 to 16 % more for inserts.
 - In an application replay of mine, writing each provider answer of up to 2,000 rows as one statement instead of in 512-row statements made the largest update search's whole roundtrip take 29.6 instead of 13.3 s on 3.3.5 and 2.25 instead of 1.81 s on 4.0.2 (medians through the Python SDK).
 
@@ -143,14 +162,14 @@ The follow-up varies the statement size for the same 5,000-route-plan responses 
 
 ### Concurrent reads
 
-Ten rounds of six searches on separate connections, each over two disjoint stops, with `full` indexes on the `medium` dataset. The table gives per-search client time (server time) and [round wall time](usage.md#round-timing).
+Ten rounds of six searches on separate connections with `full` indexes on the `medium` dataset. Each search uses two hub codes that no other search uses. A route can still match two searches through its origin and destination. The table gives per-search wall time (reported statement time) and [round wall time](usage.md#round-timing).
 
-| Engine          |  Coverage |      Read | Sum of phases | Round |
-| --------------- | --------: | --------: | ------------: | ----: |
-| PostgreSQL 18.7 |        18 |        37 |            58 |    87 |
-| SurrealDB 3.3.5 | 742 (727) | 244 (203) |         1,007 | 1,197 |
-| SurrealDB 4.0.2 | 472 (423) | 191 (131) |           675 |   897 |
-| SurrealDB 4.1.0 | 670 (645) | 174 (109) |           847 | 1,080 |
+| Engine          |  Coverage |      Read | Median total phase time | Round |
+| --------------- | --------: | --------: | ----------------------: | ----: |
+| PostgreSQL 18.7 |        18 |        37 |                      58 |    87 |
+| SurrealDB 3.3.5 | 742 (727) | 244 (203) |                   1,007 | 1,197 |
+| SurrealDB 4.0.2 | 472 (423) | 191 (131) |                     675 |   897 |
+| SurrealDB 4.1.0 | 670 (645) | 174 (109) |                     847 | 1,080 |
 
 PostgreSQL's server times are not separable under concurrency. The model comparisons run after the round so they delay neither the other searches nor the round. See [Correctness](#correctness) for the scan plans checked for these reads.
 
@@ -174,19 +193,23 @@ Five rounds of eight searches on separate connections, each updating 500 route p
 |         | SurrealDB 4.1.0 |       2,322 (2,246) |             11,447 |       2,004 (1,928) |             11,470 |                 0 |                     0 |
 
 - On 3.3.5, failed searches with overlapping keys exhausted their retries and returned "Transaction conflict: Resource busy. This transaction can be retried". The upsert medians for those configurations cover the 20 successful searches per overlap and key order. Every round with overlapping keys contained a failed search, leaving the round column empty. On 4.0.2 and 4.1.0, an overlapping upsert took 3.3 to 4.6 times as long as a disjoint one. That is consistent with writers waiting for each other, though waiting was not instrumented. The reliability comparison spans the [version and storage-engine change](#setup).
-- The key order made no consistent difference on SurrealDB 4.x: the responses' order took −14 to +2 % longer than the sorted one on 4.1.0 and −26 to −3 % on 4.0.2. Earlier runs of the same workload gave 4.0.2 differences from −17 to +55 %, so these runs cannot tell the two orders apart. PostgreSQL's upserts took −1 to +33 % longer in the responses' order, without a deadlock.
-- The end-state checks accept each stored row independently. They do not establish that all final rows could result from one serial ordering of the writers' batches.
+- Pooling measured round durations for each 3.3.5 RocksDB configuration gives 0.62–0.64 completed searches per second without overlap, and 0.27 with overlap (0.53–0.54 attempts per second, 50 % completion). Failed searches spent 13.5–14.1 s in timed phases at the median, depending on key order and overlap. These rates exclude setup, inter-round checks and reconciliation. Retry waiting is part of elapsed time and was not recorded separately.
+- The given-order responses in these historical runs put contested keys in the same relative order for every writer. Their zero PostgreSQL deadlocks leave the effect of inconsistent ordering open.
+- On SurrealDB 4.0.2, given order had the lower median upsert wall time at every overlap in the table. Two earlier 4.0.2 comparisons with the same workload settings (`rerun6` and `rerun7`) gave mixed results. Median wall time in given order ranged from 17 % lower to 55 % higher than in sorted order, depending on the run and overlap. Neither ordering consistently had the lower median upsert time across the SurrealDB 4.x runs. [Measurement records](#measurement-records)
+- The historical end-state check validated each written key independently. It could accept rows from mutually incompatible batch orders. The current runner also verifies batch ordering, counts and concurrent-read invariants. See [Correctness checks](usage.md#correctness-checks).
+
+The [13 December rerun](#measurement-records) compared all three orders on PostgreSQL 18.7 with the same fixture, eight writers and five measured rounds per overlap. Sorted and given orders had zero deadlocks. Shuffling produced 33 deadlocks in 40 searches at 50 % overlap and 32 in 40 at 100 %. There were zero deadlocks without overlap. The stronger checks passed on all rounds, including the final state after failed writers.
 
 ## Steady state
 
-Five simulated days on the `medium` dataset with `full` indexes. Each day prunes the route plans that have arrived, reprices 30 % of the route plans departing in the next 30 days and adds a day of new departures, then runs one coverage aggregate and one read. The table gives the median client time (server time) per phase.
+Five simulated days on the `medium` dataset with `full` indexes. Each day prunes routes whose arrival precedes the new reference time, reprices 30 % of future departures and adds a day's worth of new keys at the end of the rolling horizon. The seed's departures span 30 November at 06:00 UTC to 31 December at 06:00 UTC, with the upper bound excluded. At the first cycle on 2 December the new departures span 31 December at 06:00 UTC to 1 January at 06:00 UTC, again excluding the upper bound. The new departure-day cohorts are adjacent. The runner adds a fixed daily count equal to the seed size divided by 31 and rounded. The number retained varies with arrivals. The table gives the median wall time (reported statement time) per phase.
 
-| Engine          |         Prune | Refresh (46,900 route plans) |  Coverage |      Read | Sum of phases |
-| --------------- | ------------: | ---------------------------: | --------: | --------: | ------------: |
-| PostgreSQL 18.7 |        15 (4) |                  1,548 (858) |   34 (33) |   52 (27) |         1,663 |
-| SurrealDB 3.3.5 | 1,640 (1,639) |              75,731 (73,660) | 504 (502) | 444 (350) |        78,466 |
-| SurrealDB 4.0.2 |     391 (390) |                8,135 (6,261) | 487 (486) | 468 (301) |         9,727 |
-| SurrealDB 4.1.0 |     330 (329) |                7,192 (5,635) | 757 (756) | 392 (238) |         8,890 |
+| Engine          |         Prune | Refresh (46,900 route plans) |  Coverage |      Read | Median total phase time |
+| --------------- | ------------: | ---------------------------: | --------: | --------: | ----------------------: |
+| PostgreSQL 18.7 |        15 (4) |                  1,548 (858) |   34 (33) |   52 (27) |                   1,663 |
+| SurrealDB 3.3.5 | 1,640 (1,639) |              75,731 (73,660) | 504 (502) | 444 (350) |                  78,466 |
+| SurrealDB 4.0.2 |     391 (390) |                8,135 (6,261) | 487 (486) | 468 (301) |                   9,727 |
+| SurrealDB 4.1.0 |     330 (329) |                7,192 (5,635) | 757 (756) | 392 (238) |                   8,890 |
 
 The table stayed at 145,800 to 146,200 route plans on every engine and each day pruned 4,770 to 8,740 rows. The daily refresh took 10.5 times less client time on 4.1.0 than on 3.3.5 and 4.6 times more than on PostgreSQL.
 
@@ -194,7 +217,7 @@ These timings precede the [arrived-row prune check](usage.md#correctness-checks)
 
 ## Client cost
 
-On 4.1.0, a `SELECT *` over 50,000 route plans (32.3 MB of CBOR) takes 1.67 s of client time for 0.09 s of server time without streaming. Decoding the captured response again with the SDK's decoder alone takes 1.48 s. cbor2's compiled decoder, with a Python hook that builds the same SDK types, produces an equal result in 0.70 s, and in 0.18 s without building them. Streaming takes 1.58 s in the client. The decoder's share of client time for the workload's narrower reads is unknown. See the [decoder reproduction](upstream/README.md#python-cbor-decoder).
+On 4.1.0, a `SELECT *` over a separate 50,000-row synthetic decoder fixture (32.3 MB of CBOR) takes 1.67 s of client time for 0.09 s of reported statement time without streaming. The SDK decoder alone takes 1.48 s on the captured response. cbor2 takes 0.70 s with a Python hook that builds the SDK types and matches the SDK's decoded values on these frames. It takes 0.18 s when retaining the raw tag payloads. Streaming takes 1.58 s in the client. The share of decoding time for narrower workload reads remains unmeasured. See the [decoder reproduction](upstream/README.md#python-cbor-decoder).
 
 The same SDK reports a WebSocket text frame as "could not decode a websocket frame: string argument without an encoding" and loses the frame's text ([text-frame reproduction](upstream/README.md#python-websocket-text-frames)).
 
@@ -211,14 +234,14 @@ This case came from the same application code path and was tested separately fro
 ## Limitations
 
 - The medians describe a limited set of searches. Searches in each concurrent round share the server and can wait for one another, so their timings are correlated.
-- Earlier runs on 2026-12-11 used SurrealDB data volumes that had grown to 2.5 to 2.9 GB. Individual SurrealDB medians moved by up to about 1.9 times. For example, coverage with only the record ID took 1.0 s and 1.9 s there, and 1.2 s in the main run. Against the previous complete run, medians differed by factors of 0.7 to 1.6 on SurrealDB 4.x and of 0.8 to 1.3 on PostgreSQL. A run in which every engine was about 1.5 times slower was discarded. Differences of less than about two times between SurrealDB versions are therefore uncertain.
+- Earlier runs on 2026-12-11 used SurrealDB data volumes that had grown to 2.5 to 2.9 GB. Individual SurrealDB medians moved by up to about 1.9 times. Coverage with only the record ID took 1.0 s and 1.9 s there, and 1.2 s in the main run. In the preceding complete run (`rerun7` in the [exploratory archive](#measurement-records)), matching wall-time and reported statement-time medians ranged from 0.7 to 1.6 times the published values on SurrealDB 4.x and from 0.8 to 1.3 times on PostgreSQL. The archive also includes a slower 5,000-row roundtrip with full indexes whose median total phase times were 1.33 to 1.51 times the corresponding published values. The records lack a contemporaneous explanation for the exclusion or a predefined rule. These observations describe run-to-run spread without establishing a significance threshold.
 - CPU, memory and disk use of the servers were not recorded.
 - A Rust or JavaScript client would decode responses differently, so the reported client-side shares apply to the [client setup](#setup).
 - The workload is one synthetic application shape. Other schemas, query shapes or index choices can reverse individual results.
 
-## Reproduction
+## Reproducing the workload benchmarks
 
-Install the [benchmark dependencies](usage.md#quick-start) and review the [database changes](usage.md#database-changes). Free the ports in [compose.yaml](../compose.yaml) before running the recipe from the repository root. The recipe starts a separate Bash process. Each batch starts its own Compose project with fresh data volumes and runs teardown for that project and its volumes on exit.
+Install the [benchmark dependencies](usage.md#quick-start) and review the [database changes](usage.md#database-changes). Free the ports in [compose.yaml](../compose.yaml) before running the recipe from the repository root. Each batch starts its own Compose project with fresh data volumes and tears down that project and its volumes on exit. See the [standalone command matrix](upstream/README.md#running-the-standalone-experiments) for the scan, planner, SDK and bulk-upsert results. The hosted-service observations use private application data and are outside this reproduction.
 
 ```bash
 bash -euo pipefail <<'BASH'
@@ -282,7 +305,7 @@ response=(--scale medium --scenario insert update)
 BASH
 ```
 
-Since the main run, the runner has gained checks for engine arguments and workload feasibility before it opens database connections. A lost PostgreSQL connection now aborts the run. The plan probe expanded from one stop to the [stops covered in the correctness analysis](#correctness). These changes and the [summary grouping rules](usage.md#results) leave the timed statements and timers as recorded. The standalone reproduction figures come from the commands recorded in the [linked upstream issues and comment](upstream/README.md#reproductions).
+To replay the original checks and timing instrumentation, use the revisions in the [measurement records](#measurement-records). The current runner uses stronger correctness checks and can omit invalid PostgreSQL statement-time deltas. The standalone reproduction figures come from the commands in the [linked upstream issues and comment](upstream/README.md#reproductions).
 
 ### Measurement records
 
@@ -290,6 +313,8 @@ The [compressed JSONL archive](measurements/2026-12-11-and-12.tar.xz) stores the
 
 - `2026-12-11/` contains 10 invocations from the overnight main run, recorded at [`20345e8`](https://github.com/alessio-locatelli/surrealdb_research/commit/20345e82bdcdd8d91021e19e07827d27f24e48d3) and preserved by the `measurements-2026-12-11` tag.
 - `2026-12-12/` contains six invocations from the follow-up run. All record a dirty working tree based on [`7daa7dd8f7f7140492b8420873524ba48c301184`](https://github.com/alessio-locatelli/surrealdb_research/commit/7daa7dd8f7f7140492b8420873524ba48c301184), preserved by the `measurements-2026-12-12-base` tag. The working-tree diff is unavailable, so the exact source snapshot cannot be reconstructed. The first workload code committed after the run is also available in [the version merged to `main`](https://github.com/alessio-locatelli/surrealdb_research/tree/18aa8c1d99aaf7cb413dc69b5ecbca57f23b30ab), which supports the follow-up commands above.
+- [Exploratory key-order comparison](measurements/2026-12-11-exploratory-key-order.tar.xz) holds the sorted- and given-order concurrent-upsert runs from `rerun6/` at `23034f2c35f747e489a6126d90a2cd93c3fd2911`. Compare the median upsert wall times by engine and overlap within this pair and within the `rerun7/` pair below.
+- [Exploratory workloads](measurements/2026-12-11-exploratory-workloads.tar.xz) contains the ten invocations at `911cbfd7115bef3b18cff9113cda9ca2383080b0` in `rerun7/` and eight roundtrip invocations at `4a3d6b4edd05dff5bbfcf4ccf0b69d0ed3cb23fe` in `rerun8/` and `rerun9/`. Compare the `full` 5,000-row files from 15:48 and 16:36 UTC with the 21:35 UTC main file. Summarize each run separately because the server storage state and host conditions varied.
 
 Extract and summarize the archive from the repository root:
 
@@ -297,4 +322,5 @@ Extract and summarize the archive from the repository root:
 mkdir -p results/published
 tar -xf docs/measurements/2026-12-11-and-12.tar.xz -C results/published
 uv run surrealdb-research summarize results/published/2026-12-11/*.jsonl results/published/2026-12-12/*.jsonl
+uv run python scripts/index_comparison_table.py docs/measurements/2026-12-11-and-12.tar.xz
 ```
