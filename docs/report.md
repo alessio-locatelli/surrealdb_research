@@ -29,9 +29,9 @@ The [scan reproductions](upstream/README.md#concurrent-table-scans) observed suc
 | 4.0.2 and 4.1.0, memory          |                      0 |                    0 |                     0 |           0 |
 | 3.3.5, RocksDB or SurrealKV      |                      0 |                    0 |                     0 |           0 |
 
-The sequential controls returned full results. The wider indexed controls on 4.0.2 and 4.1.0 also returned full results in the tested WebSocket modes. The affected runs used `TableScan` on SurrealKV. Its role in the underlying defect remains unknown. Other index-access paths are outside the scope of the indexed controls.
+The sequential controls returned full results. A server restart after loading still left the wider case reproducible on 4.1.0 over one or several WebSocket connections and over HTTP. The wider indexed controls on 4.0.2 and 4.1.0 returned full results in the tested WebSocket modes. The affected runs used `TableScan` on SurrealKV. Its role in the underlying defect remains unknown. Other index-access paths are outside the scope of the indexed controls.
 
-The [historical concurrent-read workload](#concurrent-reads) and the checks after writers finished returned complete results. The historical upsert benchmark did not verify answers from reads that overlapped writers. With [`full` indexes](#index-configuration), the [plan probe](../scripts/explain_plans.py) showed bitmap index scans for coverage and itinerary statements at the 12 busiest stops on 3.3.5, 4.0.2 and 4.1.0. Those stops cover every hub searched in the historical concurrent workloads. The probe used a freshly loaded `small` table at the first search's time. The probe describes the initial table before any workload rounds. The historical concurrent upserts used the unique natural-key index to detect duplicates. With only the natural key or record ID, the workload ran one search at a time.
+The [historical concurrent-read workload](#concurrent-reads) and the checks after writers finished returned complete results. The historical upsert benchmark did not verify answers from reads that overlapped writers. With [`full` indexes](#index-configuration), the [plan probe](../scripts/explain_plans.py) showed bitmap index scans for coverage and itinerary statements at the 12 busiest stops on 3.3.5, 4.0.2 and 4.1.0. Those stops cover every hub searched in the historical concurrent workloads. The probe used a freshly loaded `small` table at the first search's time. The [13 December full plans](measurements/2026-12-13.md#standalone-results) also show bitmap index scans on the freshly loaded `medium` dataset. Both probes describe the initial tables before any workload rounds. The historical concurrent upserts used the unique natural-key index to detect duplicates. With only the natural key or record ID, the workload ran one search at a time.
 
 For queries that run concurrently on the affected SurrealKV versions, use `EXPLAIN` to check for `TableScan`. If a query uses that plan, verify result completeness against an independent reference, run the scans sequentially, or test an indexed plan. [SurrealDB `EXPLAIN`](https://surrealdb.com/docs/reference/query-language/statements/explain)
 
@@ -121,6 +121,8 @@ Values in parentheses are engine-reported statement times. PostgreSQL reports a 
 
 The [13 December storage control](#measurement-records) ran 1,000-row updates against the same `small` snapshot with one warm-up and five measured searches. On 3.3.5, median upsert wall time was 1,747 ms with RocksDB and 211 ms with SurrealKV. On 4.1.0 with SurrealKV it was 151 ms. The corresponding total phase medians were 2,244, 655 and 741 ms. Changing storage on 3.3.5 accounts for much of the observed upsert difference in this control. The historical comparison used a larger dataset.
 
+The [13 December planner comparison](#measurement-records) ran complete 1,000-row searches on 4.1.0, with the same `medium` fixture and `full` indexes. Adding `WITH INDEX` to both coverage phases reduced median total phase time from 1,282 to 713 ms for inserts and from 1,465 to 857 ms for updates. Each median uses five measured searches, and both plans passed the workload checks. The comparison covers one run per plan.
+
 ### Index sets and record ids
 
 This comparison uses 5,000-route-plan responses and reports wall time (reported statement time). The [table generator](../scripts/index_comparison_table.py) reads the archived records and rounds each median to the nearest millisecond. See the [roundtrip table](#roundtrip) for the `full` index results. PostgreSQL's times change little with the index set. SurrealDB's coverage changes most.
@@ -138,6 +140,8 @@ This comparison uses 5,000-route-plan responses and reports wall time (reported 
 - With only the natural key, the arriving statements can use the unique index because it starts with `origin`. For the `IN` filter on that field, `EXPLAIN` shows a `UnionIndexScan` of one `IndexScan` per stop on 4.1.0. The `TableScan` used by 4.0.2 is faster here.
 - The [follow-up run](#measurement-records) compared `stable` and `stable-written` using the same response size and scenario order as the 5,000-route-plan roundtrips. The difference in SurrealDB's update server time was about 60 %. The two sets took 315 and 508 ms on 4.0.2, 296 and 477 ms on 4.1.0, and 48 and 66 ms on PostgreSQL. Insert times changed little (225 and 230, 226 and 215, and 50 and 58 ms respectively). The plans kept their shape when the plan probe varied `--indexes`. For the update searches' reads, which filter on `written_at`, the server times were 443 and 269 ms on 4.0.2 and 321 and 224 ms on 4.1.0. Their client times stayed at about 1.25 s on 4.0.2 and 1.27 s on 4.1.0. The `stable` run started on battery power; against the same configuration in the main run, its update searches' upsert and coverage server times stayed within 5 %, and its insert searches' within 12 %. In an application replay of mine on 4.0.2, removing the write timestamp from the same two kinds of read index lowered the median save time of two update searches from 499 to 429 ms and from 2.04 to 1.62 s.
 - With `--keying record-id` and `full` indexes, inserts and updates take 332 and 648 ms of server time on 4.1.0, close to the times with the unique index. This changes the record identity while keeping the same bulk insert, coverage, itinerary and field-based verification queries. Direct reads or writes addressed by known record IDs were outside this comparison. With only the record ID, coverage has no index to start from.
+
+The [clean follow-up](measurements/2026-12-13.md#workload-commands) reproduced the direction of the update cost. Switching from `stable` to `stable-written` raised median upsert statement time from 340 to 574 ms on 4.0.2, from 298 to 562 ms on 4.1.0, and from 49 to 72 ms on PostgreSQL.
 
 ### Rows per statement
 
@@ -159,6 +163,8 @@ The follow-up varies the statement size for the same 5,000-route-plan responses 
 - SurrealDB 4.1.0 first attempts to create the row. On a duplicate it rolls back to a savepoint and retries as an update. The SurrealKV 1.4.0 rollback walks the pending write set, so later rows can cost more when more writes have accumulated. Separate commits bound the write set. The study measured statement times and did not profile the rollback contribution. [Insert retry path](https://docs.rs/crate/surrealdb-core/4.1.0/source/src/exec/vm/ir_lower/write_stmt.rs#347) · [SurrealKV rollback](https://docs.rs/crate/surrealkv/1.4.0/source/src/transaction.rs#1542)
 - 512-row statements took 9 to 11 % less server time than 1,000-row ones for updates on 4.x, and 11 to 16 % more for inserts.
 - In an application replay of mine, writing each provider answer of up to 2,000 rows as one statement instead of in 512-row statements made the largest update search's whole roundtrip take 29.6 instead of 13.3 s on 3.3.5 and 2.25 instead of 1.81 s on 4.0.2 (medians through the Python SDK).
+
+In the [clean follow-up](measurements/2026-12-13.md#workload-commands), the ratio of reported update statement times for 5,000-row versus 1,000-row batches was 2.7 on 4.0.2 and 2.9 on 4.1.0.
 
 ## Concurrency
 
@@ -200,7 +206,9 @@ Five rounds of eight searches on separate connections, each updating 500 route p
 - On SurrealDB 4.0.2, given order had the lower median upsert wall time at every overlap in the table. Two earlier 4.0.2 comparisons with the same workload settings (`rerun6` and `rerun7`) gave mixed results. Median wall time in given order ranged from 17 % lower to 55 % higher than in sorted order, depending on the run and overlap. Neither ordering consistently had the lower median upsert time across the SurrealDB 4.x runs. [Measurement records](#measurement-records)
 - The historical end-state check validated each written key independently. It could accept rows from mutually incompatible batch orders. The current runner also verifies batch ordering, counts and concurrent-read invariants. See [Correctness checks](usage.md#correctness-checks).
 
-The [13 December rerun](#measurement-records) compared all three orders on PostgreSQL 18.7 with the same fixture, eight writers and five measured rounds per overlap. Sorted and given orders had zero deadlocks. Shuffling produced 33 deadlocks in 40 searches at 50 % overlap and 32 in 40 at 100 %. There were zero deadlocks without overlap. The stronger checks passed on all rounds, including the final state after failed writers.
+The [13 December rerun](#measurement-records) compared all three orders on PostgreSQL 18.7 with the same fixture, eight writers and five measured rounds per overlap. Sorted and given orders had zero deadlocks. Shuffling produced 33 deadlocks in 40 searches at 50 % overlap and 32 in 40 at 100 %. There were zero deadlocks without overlap. The archived rerun and storage control passed the [checks at their recorded source revision](measurements/2026-12-13.md#concurrent-write-verification).
+
+The [13 December storage control](#measurement-records) used `small`, sorted writes and 100 % overlap. Out of 40 measured upserts per configuration, 20 conflicted on 3.3.5 with RocksDB, 18 on 3.3.5 with SurrealKV and zero on 4.1.0 with SurrealKV. This comparison shows that the switch to SurrealKV alone did not remove the observed conflicts.
 
 ## Steady state
 
@@ -215,7 +223,7 @@ Five simulated days on the `medium` dataset with `full` indexes. Each day prunes
 
 The table stayed at 145,800 to 146,200 route plans on every engine and each day pruned 4,770 to 8,740 rows. The daily refresh took 10.5 times less client time on 4.1.0 than on 3.3.5 and 4.6 times more than on PostgreSQL.
 
-These timings precede the [arrived-row prune check](usage.md#correctness-checks), which was already present in the follow-up base commit. Every engine passed it on all five days of the `small` follow-up run.
+These timings precede the [arrived-row prune check](usage.md#correctness-checks), which was already present in the follow-up base commit. Every engine passed it on all five days of the `small` follow-up run and in the [clean rerun](measurements/2026-12-13.md#workload-commands).
 
 ## Client cost
 
@@ -317,6 +325,7 @@ The [compressed JSONL archive](measurements/2026-12-11-and-12.tar.xz) stores the
 - `2026-12-12/` contains six invocations from the follow-up run. All record a dirty working tree based on [`7daa7dd8f7f7140492b8420873524ba48c301184`](https://github.com/alessio-locatelli/surrealdb_research/commit/7daa7dd8f7f7140492b8420873524ba48c301184), preserved by the `measurements-2026-12-12-base` tag. The working-tree diff is unavailable, so the exact source snapshot cannot be reconstructed. The first workload code committed after the run is also available in [the version merged to `main`](https://github.com/alessio-locatelli/surrealdb_research/tree/18aa8c1d99aaf7cb413dc69b5ecbca57f23b30ab), which supports the follow-up commands above.
 - [Exploratory key-order comparison](measurements/2026-12-11-exploratory-key-order.tar.xz) holds the sorted- and given-order concurrent-upsert runs from `rerun6/` at `23034f2c35f747e489a6126d90a2cd93c3fd2911`. Compare the median upsert wall times by engine and overlap within this pair and within the `rerun7/` pair below.
 - [Exploratory workloads](measurements/2026-12-11-exploratory-workloads.tar.xz) contains the ten invocations at `911cbfd7115bef3b18cff9113cda9ca2383080b0` in `rerun7/` and eight roundtrip invocations at `4a3d6b4edd05dff5bbfcf4ccf0b69d0ed3cb23fe` in `rerun8/` and `rerun9/`. Compare the `full` 5,000-row files from 15:48 and 16:36 UTC with the 21:35 UTC main file. Summarize each run separately because the server storage state and host conditions varied.
+- The [13 December archives and commands](measurements/2026-12-13.md) preserve the shuffled-writer experiment, the storage and coverage-plan controls, all six clean follow-up reruns, and the standalone outputs and plans.
 
 Extract and summarize the archive from the repository root:
 
