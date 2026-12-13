@@ -211,7 +211,11 @@ def test_coverage_rejects_missing_extra_duplicate_and_impossible_groups():
         {group: (known, known)},
         {group: (known._replace(route_plans=7),)},
     ):
-        assert not plausible_coverage(wrong, {group: (known,)}, possible)
+        assert not plausible_coverage(wrong, {group: (known,)}, possible, 400.0)
+
+    assert not plausible_coverage(
+        {group: (known._replace(min_base_price=401.0),)}, {group: ()}, possible, 400.0
+    )
 
 
 def test_preflight_excludes_inserted_rows_that_expire_before_updates(universe, monkeypatch):

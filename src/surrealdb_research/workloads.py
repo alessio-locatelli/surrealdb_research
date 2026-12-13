@@ -883,7 +883,8 @@ def check_overlapping_reads(
     coverage = [read for outcome in outcomes for read in outcome.coverage_reads]
     itineraries = [read for outcome in outcomes for read in outcome.itinerary_reads]
     wrong = sum(
-        not plausible_coverage(read, fixed_coverage, possible_coverage) for read in coverage
+        not plausible_coverage(read, fixed_coverage, possible_coverage, requests[0].max_base_price)
+        for read in coverage
     ) + sum(
         read.keys() != fixed_itineraries.keys()
         or any(
@@ -900,6 +901,7 @@ def plausible_coverage(
     actual: Coverage,
     fixed: Coverage,
     possible: Mapping[tuple[StopCode, Direction], Mapping[NaiveDatetime, DayCoverage]],
+    max_base_price: float,
 ) -> bool:
     if actual.keys() != fixed.keys():
         return False
@@ -919,7 +921,7 @@ def plausible_coverage(
             bound = possible[group][row.day]
             if (
                 not 0 < row.route_plans <= bound.route_plans
-                or row.min_base_price < bound.min_base_price
+                or not bound.min_base_price <= row.min_base_price <= max_base_price
             ):
                 return False
     return True
