@@ -19,7 +19,7 @@ from psycopg.conninfo import conninfo_to_dict
 
 from surrealdb_research._types import NonNegativeInt
 from surrealdb_research.dataset import Scale, Scenario, Universe
-from surrealdb_research.engines.base import Engine, EngineError, IndexSet, OutcomeUnknownError
+from surrealdb_research.engines.base import Engine, IndexSet, OutcomeUnknownError
 from surrealdb_research.engines.postgres import PostgresEngine
 from surrealdb_research.engines.surreal import Keying, SurrealEngine
 from surrealdb_research.results import (
@@ -423,7 +423,7 @@ async def run(
             status = "correctness failure" if recorder.wrong_answers else "execution failure"
             recorder.write("aborted", status=status)
             raise
-        except EngineError:
+        except Exception:
             recorder.write("aborted", status="execution failure")
             raise
         else:
