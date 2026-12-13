@@ -856,60 +856,76 @@ def check_overlapping_reads(
     outcomes: Sequence[Roundtrip],
     requests: tuple[CoverageRequest, ItinerariesRequest],
 ) -> tuple[int, int]:
-    fixed = Model({key: row for key, row in model.route_plans.items() if key not in original})
-    variants = [
-        Model(dict(original)),
-        *(Model({key_of(row): row for row in outcome.committed}) for outcome in outcomes),
-    ]
-    fixed_coverage = fixed.coverage(requests[0])
-    fixed_itineraries = {
-        group: set(rows) for group, rows in fixed.stored_itineraries(requests[1]).items()
-    }
-    possible_itineraries = {group: rows.copy() for group, rows in fixed_itineraries.items()}
-    possible_coverage = {
-        group: {row.day: row for row in rows} for group, rows in fixed_coverage.items()
-    }
-    for variant in variants:
-        for group, rows in variant.stored_itineraries(requests[1]).items():
-            possible_itineraries[group].update(rows)
-        for group, rows in variant.coverage(requests[0]).items():
-            for row in rows:
-                prior = possible_coverage[group].get(row.day, row._replace(route_plans=0))
-                possible_coverage[group][row.day] = DayCoverage(
-                    row.day,
-                    min(prior.min_base_price, row.min_base_price),
-                    prior.route_plans + row.route_plans,
-                )
+    committed = committed_route_plans(outcomes)
+    versions = {key: [original[key], *writes] for key, writes in committed.items()}
+    mandatory, possible = coverage_bounds(model, versions, requests[0])
     coverage = [read for outcome in outcomes for read in outcome.coverage_reads]
     itineraries = [read for outcome in outcomes for read in outcome.itinerary_reads]
     wrong = sum(
-        not plausible_coverage(read, fixed_coverage, possible_coverage, requests[0].max_base_price)
+        not plausible_coverage(read, mandatory, possible, requests[0].max_base_price)
         for read in coverage
-    ) + sum(
-        read.keys() != fixed_itineraries.keys()
-        or any(
-            len({row[: len(KEY_FIELDS)] for row in rows}) != len(rows)
-            or not fixed_itineraries[group] <= set(rows) <= possible_itineraries[group]
-            for group, rows in read.items()
-        )
-        for read in itineraries
-    )
+    ) + wrong_overlapping_itineraries(model, outcomes, requests[1], itineraries)
     return len(coverage) + len(itineraries), wrong
+
+
+def coverage_bounds(
+    model: Model, versions: Mapping[Key, list[RoutePlan]], request: CoverageRequest
+) -> tuple[Coverage, dict[tuple[StopCode, Direction], dict[NaiveDatetime, DayCoverage]]]:
+    def eligibility(row: RoutePlan) -> tuple[bool, float]:
+        return row.written_at < request.fresh_since, row.base_price
+
+    least_eligible = {key: max(rows, key=eligibility) for key, rows in versions.items()}
+    most_eligible = {key: min(rows, key=eligibility) for key, rows in versions.items()}
+    mandatory = Model(model.route_plans | least_eligible).coverage(request)
+    possible = Model(model.route_plans | most_eligible).coverage(request)
+    return mandatory, {group: {row.day: row for row in rows} for group, rows in possible.items()}
+
+
+def wrong_overlapping_itineraries(
+    model: Model,
+    outcomes: Sequence[Roundtrip],
+    request: ItinerariesRequest,
+    itineraries: Sequence[StoredItineraries],
+) -> NonNegativeInt:
+    original = model.stored_itineraries(request)
+    mandatory = {
+        group: {row[: len(KEY_FIELDS)] for row in rows} for group, rows in original.items()
+    }
+    possible = {group: set(rows) for group, rows in original.items()}
+    for outcome in outcomes:
+        variant = Model({key_of(row): row for row in outcome.committed})
+        for group, rows in variant.stored_itineraries(request).items():
+            possible[group].update(rows)
+    wrong = 0
+    for read in itineraries:
+        if read.keys() != mandatory.keys():
+            wrong += 1
+            continue
+        for group, rows in read.items():
+            keys = {row[: len(KEY_FIELDS)] for row in rows}
+            if (
+                len(keys) != len(rows)
+                or not mandatory[group] <= keys
+                or not set(rows) <= possible[group]
+            ):
+                wrong += 1
+                break
+    return wrong
 
 
 def plausible_coverage(
     actual: Coverage,
-    fixed: Coverage,
+    mandatory: Coverage,
     possible: Mapping[tuple[StopCode, Direction], Mapping[NaiveDatetime, DayCoverage]],
     max_base_price: float,
 ) -> bool:
-    if actual.keys() != fixed.keys():
+    if actual.keys() != mandatory.keys():
         return False
     for group, rows in actual.items():
         by_day = {row.day: row for row in rows}
         if len(by_day) != len(rows) or not by_day.keys() <= possible[group].keys():
             return False
-        for row in fixed[group]:
+        for row in mandatory[group]:
             observed = by_day.get(row.day)
             if (
                 observed is None

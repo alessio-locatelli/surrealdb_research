@@ -218,6 +218,85 @@ def test_coverage_rejects_missing_extra_duplicate_and_impossible_groups():
     )
 
 
+@pytest.fixture
+def eligible_overlap(universe):
+    hubs = universe.hubs(1)
+    (hub,) = hubs
+    requests = (
+        coverage_request(hubs, universe.remote, REFERENCE_TIME),
+        itineraries_request(hubs, REFERENCE_TIME),
+    )
+    before = next(iter(snapshot(universe, 1).values()))._replace(
+        origin=hub,
+        destination=universe.remote[hub][0],
+        departing=True,
+        arriving=False,
+        day=requests[0].start,
+        depart_local=requests[0].start,
+        depart_utc=REFERENCE_TIME + timedelta(days=1),
+        written_at=REFERENCE_TIME,
+        base_price=100.0,
+    )
+    return before, requests
+
+
+def test_coverage_counts_each_key_at_most_once_across_possible_versions(eligible_overlap):
+    before, requests = eligible_overlap
+    original = {key_of(before): before}
+    changed = before._replace(base_price=80.0)
+    model = Model(original)
+    coverage = model.coverage(requests[0])
+    group = (before.origin, Direction.DEPARTING)
+    (single,) = coverage[group]
+    double_counted = coverage | {group: (single._replace(route_plans=2),)}
+
+    assert check_overlapping_reads(
+        model, original, [Roundtrip([], (changed,), [coverage, double_counted], [])], requests
+    ) == (2, 1)
+
+
+def test_overlapping_reads_require_rows_when_every_write_fails(eligible_overlap):
+    before, requests = eligible_overlap
+    original = {key_of(before): before}
+    empty = Model({})
+    failed = Roundtrip(
+        [], (), [empty.coverage(requests[0])], [empty.stored_itineraries(requests[1])]
+    )
+
+    assert check_overlapping_reads(Model(original), original, [failed], requests) == (2, 2)
+
+
+def test_overlapping_reads_require_keys_that_remain_eligible_after_repricing(eligible_overlap):
+    before, requests = eligible_overlap
+    original = {key_of(before): before}
+    group = (before.origin, Direction.DEPARTING)
+    model = Model(original)
+    changed = before._replace(base_price=80.0, capacity=before.capacity + 1)
+    after = Model({key_of(changed): changed})
+    coverage = model.coverage(requests[0])
+    itineraries = model.stored_itineraries(requests[1])
+    outcome = Roundtrip(
+        [],
+        (changed,),
+        [coverage, after.coverage(requests[0]), coverage | {group: ()}],
+        [itineraries, after.stored_itineraries(requests[1]), itineraries | {group: ()}, {}],
+    )
+
+    assert check_overlapping_reads(model, original, [outcome], requests) == (7, 3)
+
+
+def test_overlapping_reads_allow_a_newly_eligible_row_to_be_absent(eligible_overlap):
+    after, requests = eligible_overlap
+    before = after._replace(written_at=REFERENCE_TIME - timedelta(days=3))
+    original = {key_of(before): before}
+    model = Model(original)
+    earlier = Roundtrip(
+        [], (after,), [model.coverage(requests[0])], [model.stored_itineraries(requests[1])]
+    )
+
+    assert check_overlapping_reads(model, original, [earlier], requests) == (2, 0)
+
+
 def test_preflight_excludes_inserted_rows_that_expire_before_updates(universe, monkeypatch):
     settings = Settings(1, Scale.TINY, IndexSet.KEY, "index", 1, 2, 2, 2, 0, KeyOrder.SORTED)
     monkeypatch.setattr("surrealdb_research.workloads.SEARCH_INTERVAL", timedelta(days=31))
