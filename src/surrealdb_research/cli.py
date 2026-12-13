@@ -319,6 +319,12 @@ def require_capacity(arguments: argparse.Namespace, dataset: Dataset, settings: 
 
 def checked_dataset(arguments: argparse.Namespace, settings: Settings) -> Dataset:
     require_distinct_periods(arguments)
+    if (
+        settings.key_order is KeyOrder.SHUFFLED
+        and arguments.workload is not Workload.CONCURRENT_UPSERTS
+    ):
+        msg = "--key-order shuffled requires concurrent-upserts"
+        raise argparse.ArgumentTypeError(msg)
     dataset = make_dataset(settings.seed, settings.scale)
     require_feasible(arguments, dataset.universe)
     require_capacity(arguments, dataset, settings)
