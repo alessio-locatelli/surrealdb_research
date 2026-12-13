@@ -1,3 +1,4 @@
+import asyncio
 import getpass
 import json
 from unittest.mock import AsyncMock
@@ -6,6 +7,7 @@ from urllib.parse import quote
 import pytest
 from faker import Faker
 
+from surrealdb_research import cli
 from surrealdb_research.cli import (
     endpoint,
     engine_from,
@@ -15,16 +17,25 @@ from surrealdb_research.cli import (
     require_correct,
     require_distinct_targets,
 )
+from surrealdb_research.engines.base import EngineError, OutcomeUnknownError
 from surrealdb_research.engines.postgres import PostgresEngine
 from surrealdb_research.engines.surreal import Keying, SurrealEngine
+from surrealdb_research.workloads import StateError
 from tests.conftest import ENGINE_URLS
 
 WORKLOAD_OPTIONS = {
-    "roundtrip": ["--scenario", "insert", "mixed", "--response-rows", "40"],
+    "roundtrip": [
+        "--scenario",
+        "insert",
+        "mixed",
+        "--response-rows",
+        "40",
+        "--surreal-coverage-hub-index",
+    ],
     "concurrent-reads": ["--searches", "2"],
     "concurrent-upserts": [
         *("--searches", "2", "--response-rows", "20", "--overlap", "0", "1"),
-        *("--key-order", "given"),
+        *("--key-order", "shuffled"),
     ],
     "steady-state": ["--cycles", "2", "--refresh", "0.1"],
 }
@@ -334,6 +345,17 @@ def test_more_hubs_than_the_dataset_has_are_a_usage_error(capsys):
             "863 existing route plans are needed, but only 862",
         ),
         ("roundtrip", ["--scenario", "insert", "update", "insert"], "--scenario lists insert"),
+        ("roundtrip", ["--keying", "record-id"], "--keying record-id requires SurrealDB"),
+        (
+            "roundtrip",
+            ["--key-order", "shuffled"],
+            "--key-order shuffled requires concurrent-upserts",
+        ),
+        (
+            "roundtrip",
+            ["--surreal-coverage-hub-index"],
+            "requires a SurrealDB engine and secondary indexes",
+        ),
         ("concurrent-upserts", ["--overlap", "0.5", "1", "0.5"], "--overlap lists 0.5"),
     ],
 )
@@ -349,6 +371,38 @@ def test_impossible_or_pooled_workloads_stop_before_touching_a_database(
     assert stopped.value.code == 2
     opened.assert_not_awaited()
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("failure", "wrong", "status"),
+    [
+        (asyncio.CancelledError(), 0, "interrupted"),
+        (OutcomeUnknownError("connection lost"), 0, "outcome unknown"),
+        (StateError("wrong row"), 1, "correctness failure"),
+        (EngineError("server rejected request"), 0, "execution failure"),
+    ],
+)
+async def test_aborted_run_records_termination(
+    results_directory, monkeypatch, failure, wrong, status
+):
+    def fail(_engines, _settings, recorder, _connections, _dataset):
+        if wrong:
+            recorder.write("check", wrong=wrong)
+        raise failure
+
+    monkeypatch.setattr(cli, "prepare", AsyncMock(side_effect=fail))
+    arguments = parser().parse_args(
+        ["run", "roundtrip", "--engine", "postgres-18", "--output", str(results_directory)]
+    )
+    engine = AsyncMock(spec=PostgresEngine)
+    engine.name, engine.url = "postgres", cli.DEFAULT_ENGINES["postgres-18"]
+
+    with pytest.raises(type(failure)):
+        await cli.run(arguments, [engine], cli.settings_of(arguments), None)
+
+    engine.close.assert_awaited_once()
+    terminal = records_of(results_directory)[-1]
+    assert (terminal["kind"], terminal["status"]) == ("aborted", status)
 
 
 def test_wrong_answers_end_the_command_with_an_error(tmp_path):
