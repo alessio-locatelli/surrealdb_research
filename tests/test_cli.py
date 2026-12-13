@@ -380,6 +380,7 @@ def test_impossible_or_pooled_workloads_stop_before_touching_a_database(
         (OutcomeUnknownError("connection lost"), 0, "outcome unknown"),
         (StateError("wrong row"), 1, "correctness failure"),
         (EngineError("server rejected request"), 0, "execution failure"),
+        (ConnectionError("connection refused before setup"), 0, "execution failure"),
     ],
 )
 async def test_aborted_run_records_termination(
