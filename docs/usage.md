@@ -53,7 +53,7 @@ A failed row check or daily `steady-state` prune or row-count check marks the af
 
 ## Results
 
-`run` writes one JSON line per measurement to a new file named `<start time>-<workload>.jsonl` in `--output DIR`. Git ignores the default directory, `results/`. An interrupted run keeps what it measured. `summarize` groups records by run and configuration, refuses duplicate input runs, and lists constant settings above the table. Latency medians include only completed operations with a passing check. The table gives the number and median wall time of failed operations separately. Runs without a final `finished` record appear below the comparative tables with their recorded termination status and any correctness failures.
+`run` writes one JSON line per measurement to a new file named `<start time>-<workload>.jsonl` in `--output DIR`. Git ignores the default directory, `results/`. An interrupted run keeps what it measured. `summarize` groups records by run and configuration, refuses duplicate input runs, and lists constant settings above the table. Latency medians include only completed operations with a passing check. The table gives the number and median wall time of recorded failures separately. Runs without a final `finished` record appear below the comparative tables with their recorded termination status and any correctness failures. If a lost connection leaves the write outcome unknown, the abort record gives the status and the in-flight phase has no duration record.
 
 For published measurements, run from a clean source checkout. Records include the full Git commit, a dirty marker when there are local changes and the SHA-256 of the available lockfile. Keep the invocation, image digests and raw output together.
 
