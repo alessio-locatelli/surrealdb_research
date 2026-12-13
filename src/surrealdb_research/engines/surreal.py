@@ -81,6 +81,10 @@ _COVERAGE: Final = {
         (Direction.ARRIVING, "destination", "origin"),
     )
 }
+_HUB_INDEX: Final = {
+    Direction.DEPARTING: "route_plan_secondary_0",
+    Direction.ARRIVING: "route_plan_secondary_1",
+}
 _ITINERARIES: Final = {
     direction: (
         f"SELECT {', '.join(ROUTE_PLAN_COLUMNS)} FROM route_plan"
@@ -174,13 +178,25 @@ class SurrealError(EngineError):
     pass
 
 
-class SurrealEngine:
-    __slots__ = ("_connections", "_rng", "keying", "name", "url")
+def coverage_statement(direction: Direction, index: int, *, hub_index: bool = False) -> str:
+    statement = _COVERAGE[direction].format(index=index)
+    if hub_index:
+        return statement.replace(
+            "FROM route_plan WHERE", f"FROM route_plan WITH INDEX {_HUB_INDEX[direction]} WHERE"
+        )
+    return statement
 
-    def __init__(self, name: str, url: str, keying: Keying = Keying.INDEX) -> None:
+
+class SurrealEngine:
+    __slots__ = ("_connections", "_rng", "hub_index", "keying", "name", "url")
+
+    def __init__(
+        self, name: str, url: str, keying: Keying = Keying.INDEX, *, hub_index: bool = False
+    ) -> None:
         self.name = name
         self.url = url
         self.keying = keying
+        self.hub_index = hub_index
         self._connections: list[AsyncWsSurrealConnection] = []
         self._rng = random.Random(name)
 
@@ -232,6 +248,7 @@ class SurrealEngine:
             "engine": "surrealdb",
             "version": await self._connections[0].version(),
             "keying": self.keying.value,
+            "coverage_plan": "hub-index" if self.hub_index else "default",
             "indexes": sorted(str(definition) for definition in info.value[0]["indexes"].values()),
         }
 
@@ -278,7 +295,10 @@ class SurrealEngine:
         for index, hub in enumerate(request.hubs):
             variables[f"hub_{index}"] = hub
             variables[f"remote_{index}"] = list(request.remote[hub])
-            statements.extend(_COVERAGE[direction].format(index=index) for direction in DIRECTIONS)
+            statements.extend(
+                coverage_statement(direction, index, hub_index=self.hub_index)
+                for direction in DIRECTIONS
+            )
         answer = await self._query(slot, " ".join(statements), variables)
         return Timed(_coverage_result(request, answer.value), answer.server_ms, answer.attempts)
 
