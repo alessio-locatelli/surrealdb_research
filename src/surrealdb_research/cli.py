@@ -19,7 +19,7 @@ from psycopg.conninfo import conninfo_to_dict
 
 from surrealdb_research._types import NonNegativeInt
 from surrealdb_research.dataset import Scale, Scenario, Universe
-from surrealdb_research.engines.base import Engine, IndexSet
+from surrealdb_research.engines.base import Engine, EngineError, IndexSet, OutcomeUnknownError
 from surrealdb_research.engines.postgres import PostgresEngine
 from surrealdb_research.engines.surreal import Keying, SurrealEngine
 from surrealdb_research.results import (
@@ -27,6 +27,7 @@ from surrealdb_research.results import (
     check_markdown,
     code_revision,
     host_description,
+    lockfile_digest,
     markdown,
     read_records,
     summarize,
@@ -35,6 +36,7 @@ from surrealdb_research.workloads import (
     Dataset,
     KeyOrder,
     Settings,
+    StateError,
     make_dataset,
     prepare,
     require_roundtrip_capacity,
@@ -392,6 +394,7 @@ async def run(
             refresh=arguments.refresh,
             host=host_description(),
             revision=code_revision(),
+            lockfile_sha256=lockfile_digest(),
         )
         try:
             context = await prepare(
@@ -410,6 +413,20 @@ async def run(
                 ),
             }
             await workloads[arguments.workload]()
+        except asyncio.CancelledError:
+            recorder.write("aborted", status="interrupted")
+            raise
+        except OutcomeUnknownError:
+            recorder.write("aborted", status="outcome unknown")
+            raise
+        except StateError:
+            status = "correctness failure" if recorder.wrong_answers else "execution failure"
+            recorder.write("aborted", status=status)
+            raise
+        except EngineError:
+            recorder.write("aborted", status="execution failure")
+            raise
+        else:
             recorder.write("finished")
         finally:
             for engine in engines:

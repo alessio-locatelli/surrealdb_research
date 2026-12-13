@@ -1,3 +1,4 @@
+import hashlib
 import json
 import platform
 import statistics
@@ -73,20 +74,31 @@ def host_description() -> dict[str, object]:
 
 
 def code_revision() -> str:
+    git = ("git", "-C", str(Path(__file__).parent))
     try:
-        completed = subprocess.run(
-            ["git", "describe", "--always", "--dirty"],  # ruff: ignore[start-process-with-partial-path]
+        revision = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
+            [*git, "rev-parse", "HEAD"],
             capture_output=True,
             check=True,
             text=True,
-            cwd=Path(__file__).parent,
-        )
+        ).stdout.strip()
+        dirty = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
+            [*git, "status", "--porcelain"], capture_output=True, check=True, text=True
+        ).stdout
     except (
         OSError,
         subprocess.CalledProcessError,
     ):  # pragma: no cover - outside a Git checkout
         return "unknown"
-    return completed.stdout.strip()
+    return f"{revision}-dirty" if dirty else revision
+
+
+def lockfile_digest() -> str | None:
+    path = Path(__file__).resolve().parents[2] / "uv.lock"
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:  # pragma: no cover - installed without a source checkout
+        return None
 
 
 class Recorder:
@@ -188,6 +200,7 @@ class Summary(NamedTuple):
     maximum_ms: NonNegativeFloat | None
     server_median_ms: NonNegativeFloat | None
     failures: NonNegativeInt
+    failed_median_ms: NonNegativeFloat | None
     retried: NonNegativeInt
     check_failures: NonNegativeInt
     unverified: NonNegativeInt
@@ -215,6 +228,7 @@ def summarize(
         ]
         successful = [record["wall_ms"] for record in valid]
         server = [record["server_ms"] for record in valid if record["server_ms"] is not None]
+        failed = [record["wall_ms"] for record in measured if record["outcome"] != "ok"]
         found.append(
             Summary(
                 group=group,
@@ -227,7 +241,8 @@ def summarize(
                 minimum_ms=min(successful) if successful else None,
                 maximum_ms=max(successful) if successful else None,
                 server_median_ms=statistics.median(server) if server else None,
-                failures=sum(record["outcome"] != "ok" for record in measured),
+                failures=len(failed),
+                failed_median_ms=statistics.median(failed) if failed else None,
                 retried=sum(record["attempts"] > 1 for record in measured),
                 check_failures=sum(
                     record["outcome"] == "ok" and record["check"] == "fail" for record in measured
@@ -268,6 +283,7 @@ def markdown(summaries: Sequence[Summary]) -> str:
         "max ms",
         "server median ms",
         "failed",
+        "failed median ms",
         "retried",
         "wrong",
         "unverified",
@@ -288,6 +304,7 @@ def markdown(summaries: Sequence[Summary]) -> str:
             _milliseconds(summary.maximum_ms),
             _milliseconds(summary.server_median_ms),
             str(summary.failures),
+            _milliseconds(summary.failed_median_ms),
             str(summary.retried),
             str(summary.check_failures),
             str(summary.unverified),
@@ -329,5 +346,23 @@ def check_markdown(records: Sequence[dict[str, Any]]) -> str:
         lines.append("| " + " | ".join([*cells, str(checks), str(keys), str(wrong)]) + " |")
     incomplete = incomplete_runs(records)
     if incomplete:
-        lines.append(f"\nIncomplete runs, left out of every table: {', '.join(incomplete)}")
+        lines.extend(["", "Incomplete runs, excluded from comparative tables:", ""])
+        for run_id in incomplete:
+            run_records = [record for record in records if record["run_id"] == run_id]
+            status = next(
+                (record["status"] for record in run_records if record["kind"] == "aborted"),
+                "termination unrecorded",
+            )
+            lines.append(f"- {run_id} ({status})")
+            for record in run_records:
+                if record["kind"] == "check" and record["wrong"]:
+                    lines.append(
+                        f"  - {record['engine']} {record['workload']}, round {record['repeat']}:"
+                        f" {record['wrong']} wrong out of {record['keys']} checked"
+                    )
+                elif record["kind"] == "measurement" and record["check"] == "fail":
+                    lines.append(
+                        f"  - {record['engine']} {record['workload']}/{record['phase']},"
+                        f" round {record['repeat']}: {record['detail'] or 'check failed'}"
+                    )
     return "\n".join(lines) + "\n"

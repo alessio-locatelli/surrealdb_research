@@ -98,6 +98,7 @@ def test_summary_separates_failures_wrong_answers_and_unverified_ones():
     assert (summary.minimum_ms, summary.maximum_ms) == (10.0, 30.0)
     assert summary.server_median_ms == pytest.approx(5.0)
     assert (summary.failures, summary.retried) == (1, 2)
+    assert summary.failed_median_ms == pytest.approx(500.0)
     assert (summary.check_failures, summary.unverified) == (1, 1)
 
 
@@ -192,6 +193,18 @@ def test_incomplete_runs_are_left_out_and_named():
         *run_records(run_id="interrupted"),
         measurement(10.0),
         measurement(1.0, run_id="interrupted"),
+        {
+            "kind": "check",
+            "run_id": "interrupted",
+            "workload": "load",
+            "engine": "postgres",
+            "repeat": 0,
+            "wrong": 1,
+            "keys": 100,
+        },
+        measurement(2.0, check="fail", run_id="interrupted")
+        | {"repeat": 1, "detail": "wrong answer"},
+        {"kind": "aborted", "run_id": "interrupted", "status": "correctness failure"},
         finished(),
     ]
 
@@ -199,7 +212,10 @@ def test_incomplete_runs_are_left_out_and_named():
 
     assert summary.samples == 1
     assert incomplete_runs(records) == ["interrupted"]
-    assert "Incomplete runs, left out of every table: interrupted" in check_markdown(records)
+    diagnostics = check_markdown(records)
+    assert "interrupted (correctness failure)" in diagnostics
+    assert "postgres load, round 0: 1 wrong out of 100 checked" in diagnostics
+    assert "postgres roundtrip/upsert, round 1: wrong answer" in diagnostics
 
 
 def test_recorder_round_trips_through_json_lines(tmp_path):
