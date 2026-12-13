@@ -8,23 +8,18 @@ from surrealdb_research.cli import POSITIVE, endpoint, is_local
 from surrealdb_research.dataset import REFERENCE_TIME, SCALE_ROWS, Scale, make_universe, snapshot
 from surrealdb_research.engines.base import IndexSet
 from surrealdb_research.engines.surreal import (
-    _COVERAGE,
     SurrealEngine,
     _aware,
     _coverage_result,
+    coverage_statement,
 )
 from surrealdb_research.queries import (
     DIRECTIONS,
     CoverageRequest,
-    Direction,
     Model,
     coverage_request,
 )
 
-SELECTIVE = {
-    Direction.DEPARTING: "route_plan_secondary_0",
-    Direction.ARRIVING: "route_plan_secondary_1",
-}
 PLANS = ("planner's choice", "WITH INDEX on the hub's index")
 
 
@@ -40,14 +35,8 @@ def statements(request: CoverageRequest) -> tuple[dict[str, str], dict[str, Valu
         variables[f"hub_{index}"] = hub
         variables[f"remote_{index}"] = list(request.remote[hub])
         for direction in DIRECTIONS:
-            statement = _COVERAGE[direction].format(index=index)
-            plain.append(statement)
-            hinted.append(
-                statement.replace(
-                    "FROM route_plan WHERE",
-                    f"FROM route_plan WITH INDEX {SELECTIVE[direction]} WHERE",
-                )
-            )
+            plain.append(coverage_statement(direction, index))
+            hinted.append(coverage_statement(direction, index, hub_index=True))
     return dict(zip(PLANS, (" ".join(plain), " ".join(hinted)), strict=True)), variables
 
 

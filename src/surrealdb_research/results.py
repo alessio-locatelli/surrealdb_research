@@ -25,6 +25,7 @@ GROUP_FIELDS: Final = (
     "batch_rows",
     "searches",
     "indexes",
+    "coverage_plan",
     "keying",
     "key_order",
     "overlap",
@@ -151,7 +152,7 @@ def incomplete_runs(records: Sequence[dict[str, Any]]) -> list[str]:  # empty wh
 def labelled(records: Sequence[dict[str, Any]]) -> Iterator[dict[str, Any]]:
     finished = finished_runs(records)
     runs: dict[str, dict[str, Any]] = {}
-    versions: dict[tuple[str, str], str] = {}
+    descriptions: dict[tuple[str, str], dict[str, Any]] = {}
     for record in records:
         match record["kind"]:
             case "run":
@@ -160,14 +161,16 @@ def labelled(records: Sequence[dict[str, Any]]) -> Iterator[dict[str, Any]]:
                     raise ValueError(msg)
                 runs[record["run_id"]] = record
             case "setup":
-                versions[record["run_id"], record["engine"]] = record["description"]["version"]
+                descriptions[record["run_id"], record["engine"]] = record["description"]
             case "measurement" | "check" if record["run_id"] in finished:
                 run = runs[record["run_id"]]
                 host = run["host"]
+                description = descriptions[record["run_id"], record["engine"]]
                 yield {
                     **{field: run["settings"][field] for field in RUN_SETTINGS},
                     **record,
-                    "version": versions[record["run_id"], record["engine"]],
+                    "version": description["version"],
+                    "coverage_plan": description.get("coverage_plan", "default"),
                     "revision": run["revision"],
                     "host": f"{host['cpu']}, {host['system']}, Python {host['python']}",
                 }

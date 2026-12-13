@@ -122,7 +122,9 @@ class Workload(enum.StrEnum):
     STEADY_STATE = "steady-state"
 
 
-def engine_from(specification: str, keying: Keying, *, allow_remote: bool = False) -> Engine:
+def engine_from(
+    specification: str, keying: Keying, *, allow_remote: bool = False, hub_index: bool = False
+) -> Engine:
     name, _, url = specification.partition("=")
     if not url:
         try:
@@ -150,8 +152,11 @@ def engine_from(specification: str, keying: Keying, *, allow_remote: bool = Fals
         )
         raise argparse.ArgumentTypeError(msg)
     if is_postgres(url):
+        if keying is Keying.RECORD_ID:
+            msg = f"{name}: --keying record-id requires SurrealDB engines"
+            raise argparse.ArgumentTypeError(msg)
         return PostgresEngine(name, url)
-    return SurrealEngine(name, url, keying)
+    return SurrealEngine(name, url, keying, hub_index=hub_index)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -169,6 +174,11 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--seed", type=int, default=20261201)
     run.add_argument("--indexes", type=IndexSet, choices=list(IndexSet), default=IndexSet.FULL)
     run.add_argument("--keying", type=Keying, choices=list(Keying), default=Keying.INDEX)
+    run.add_argument(
+        "--surreal-coverage-hub-index",
+        action="store_true",
+        help="restrict SurrealDB coverage to its origin or destination index",
+    )
     run.add_argument(
         "--scenario",
         type=Scenario,
@@ -275,9 +285,19 @@ def require_feasible(arguments: argparse.Namespace, universe: Universe) -> None:
 
 def engines_of(arguments: argparse.Namespace) -> list[Engine]:
     engines = [
-        engine_from(specification, arguments.keying, allow_remote=arguments.allow_remote)
+        engine_from(
+            specification,
+            arguments.keying,
+            allow_remote=arguments.allow_remote,
+            hub_index=arguments.surreal_coverage_hub_index,
+        )
         for specification in arguments.engine
     ]
+    if arguments.surreal_coverage_hub_index and (
+        arguments.indexes is IndexSet.KEY or all(is_postgres(engine.url) for engine in engines)
+    ):
+        msg = "--surreal-coverage-hub-index requires a SurrealDB engine and secondary indexes"
+        raise argparse.ArgumentTypeError(msg)
     names = Counter(engine.name for engine in engines)
     repeated = sorted(name for name, count in names.items() if count > 1)
     if repeated:
