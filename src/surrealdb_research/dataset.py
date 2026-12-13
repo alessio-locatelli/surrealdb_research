@@ -355,6 +355,8 @@ def overlapping_responses(
     size: PositiveInt,
     overlap: Probability,
     now: AwareDatetime,
+    *,
+    ordering: random.Random | None = None,
 ) -> list[list[RoutePlan]]:
     shared = round(size * overlap)
     own = size - shared
@@ -362,13 +364,17 @@ def overlapping_responses(
     require_candidates(needed, len(candidates), "distinct")
     chosen = factory.sample(candidates, needed)
     common = chosen[:shared]
-    return [
+    responses = [
         [
             factory.repriced(route_plan, now + timedelta(microseconds=index))
             for route_plan in common + chosen[shared + own * index : shared + own * (index + 1)]
         ]
         for index in range(searches)
     ]
+    if ordering is not None:
+        for response in responses:
+            ordering.shuffle(response)
+    return responses
 
 
 def fingerprint(route_plans: Iterable[RoutePlan]) -> str:

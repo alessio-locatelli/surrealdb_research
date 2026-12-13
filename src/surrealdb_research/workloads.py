@@ -61,6 +61,7 @@ SEARCH_INTERVAL: Final = timedelta(minutes=10)
 class KeyOrder(enum.StrEnum):
     SORTED = "sorted"
     GIVEN = "given"
+    SHUFFLED = "shuffled"
 
 
 class Settings(NamedTuple):
@@ -618,6 +619,9 @@ async def run_concurrent_upserts(
                 settings.response_rows,
                 overlap,
                 now,
+                ordering=random.Random(f"response-order:{settings.seed}:{repeat}")
+                if settings.key_order is KeyOrder.SHUFFLED
+                else None,
             )
             written: dict[Key, list[RoutePlan]] = {}
             for response in responses:
