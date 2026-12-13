@@ -48,6 +48,7 @@ from surrealdb_research.workloads import (
 DEFAULT_ENGINES: Final = {
     "postgres-18": "postgresql://postgres@127.0.0.1:55432/postgres",
     "surrealdb-3.3": "ws://127.0.0.1:18335/rpc",
+    "surrealdb-3.3-surrealkv": "ws://127.0.0.1:18337/rpc",
     "surrealdb-4.0": "ws://127.0.0.1:18402/rpc",
     "surrealdb-4.1": "ws://127.0.0.1:18410/rpc",
     "surrealdb-4.1-memory": "ws://127.0.0.1:18411/rpc",

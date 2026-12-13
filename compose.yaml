@@ -55,6 +55,24 @@ services:
     volumes:
       - surrealdb-3.3-data:/data
 
+  surrealdb-3.3-surrealkv:
+    <<: *surrealdb
+    image: docker.io/surrealdb/surrealdb:v3.3.5@sha256:3db515b88e79737aa828c05fbf1515748004ba57495ff89a013851cc3f1ad4b9
+    command:
+      - start
+      - --bind
+      - 0.0.0.0:8000
+      - --user
+      - root
+      - --pass
+      - root
+      - "surrealkv:/data/database?sync=every"
+    ports:
+      - 127.0.0.1:18337:8000
+    volumes:
+      - surrealdb-3.3-surrealkv-data:/data
+    profiles: [engines]
+
   surrealdb-4.0:
     <<: *surrealdb
     image: docker.io/surrealdb/surrealdb:v4.0.2@sha256:78f3d9b702c9c5b4d8b3906d53b9936c641d20c6427a1414978deda5523f47a6
@@ -124,5 +142,6 @@ services:
 volumes:
   postgres-data:
   surrealdb-3.3-data:
+  surrealdb-3.3-surrealkv-data:
   surrealdb-4.0-data:
   surrealdb-4.1-data:
