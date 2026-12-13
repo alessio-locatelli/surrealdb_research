@@ -108,6 +108,19 @@ async def test_server_time_is_reported(loaded, universe):
         assert answer.server_ms > 0
 
 
+async def test_postgres_discards_a_clock_sample_after_a_statistics_reset():
+    postgres = PostgresEngine("postgres", ENGINE_URLS["postgres"])
+    await postgres.open(1)
+    try:
+        await postgres.reset()
+        assert await postgres.server_clock_ms(0) is not None
+        await postgres._connections[0].execute("SELECT public.pg_stat_statements_reset()")
+        assert await postgres.server_clock_ms(0) is None
+        assert await postgres.server_clock_ms(0) is not None
+    finally:
+        await postgres.close()
+
+
 async def test_count_of_an_empty_table_is_zero(engine):
     await engine.reset()
 
