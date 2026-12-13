@@ -139,7 +139,7 @@ This comparison uses 5,000-route-plan responses and reports wall time (reported 
 
 ### Rows per statement
 
-The follow-up varies the statement size for the same 5,000-route-plan responses with `full` indexes. For the parameter sizes, each engine's encoder took the first rows of the `medium` snapshot up to the indicated statement size. The sizes cover psycopg's binary arrays and the SurrealDB SDK's CBOR for `$rows`, excluding statement text and the RPC envelope. The first insert and update responses produced by the search generator encode to within 2 % of these sizes. Timings are client time (server time) in milliseconds.
+The follow-up varies the statement size for the same 5,000-route-plan responses with `full` indexes. The [parameter-size script](../scripts/parameter_sizes.py) encodes the first rows of the `medium` snapshot up to the indicated statement size. The sizes cover psycopg's binary arrays and the SurrealDB SDK's CBOR for `$rows`, excluding statement text and the RPC envelope. The first insert and update responses produced by the search generator encode to within 2 % of these sizes. Timings are wall time (reported statement time) in milliseconds.
 
 | Rows per statement | Parameters, PostgreSQL / SurrealDB | Engine          | Insert: upsert | Update: upsert |
 | -----------------: | ---------------------------------: | --------------- | -------------: | -------------: |
@@ -323,4 +323,5 @@ mkdir -p results/published
 tar -xf docs/measurements/2026-12-11-and-12.tar.xz -C results/published
 uv run surrealdb-research summarize results/published/2026-12-11/*.jsonl results/published/2026-12-12/*.jsonl
 uv run python scripts/index_comparison_table.py docs/measurements/2026-12-11-and-12.tar.xz
+uv run python scripts/parameter_sizes.py
 ```
