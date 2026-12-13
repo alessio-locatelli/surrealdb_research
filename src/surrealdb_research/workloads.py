@@ -5,10 +5,13 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import timedelta
 from functools import partial
+from graphlib import CycleError, TopologicalSorter
+from itertools import batched
 from typing import Final, NamedTuple
 
 from surrealdb_research._types import (
     AwareDatetime,
+    NaiveDatetime,
     NonNegativeInt,
     PositiveInt,
     Probability,
@@ -16,6 +19,7 @@ from surrealdb_research._types import (
 )
 from surrealdb_research.dataset import (
     HORIZON,
+    KEY_FIELDS,
     REFERENCE_TIME,
     SCALE_ROWS,
     Key,
@@ -47,6 +51,8 @@ from surrealdb_research.engines.base import (
 from surrealdb_research.queries import (
     Coverage,
     CoverageRequest,
+    DayCoverage,
+    Direction,
     ItinerariesRequest,
     Model,
     StoredItineraries,
@@ -412,6 +418,8 @@ def write_check(
 class Roundtrip(NamedTuple):
     phases: list[Phase]
     committed: tuple[RoutePlan, ...]  # empty when the upsert committed no batch or did not start
+    coverage_reads: list[Coverage]
+    itinerary_reads: list[StoredItineraries]
 
 
 async def roundtrip(
@@ -428,7 +436,10 @@ async def roundtrip(
     coverage = coverage_request(hubs, context.universe.remote, now)
     before, after, route_plans = expected if expected is not None else (None, None, None)
     phases = []
+    coverage_reads: list[Coverage] = []
+    itinerary_reads: list[StoredItineraries] = []
     committed: tuple[RoutePlan, ...] = ()
+    response = ordered(response, context.settings.key_order)
     for name, operation, want in (
         ("coverage", partial(engine.coverage, slot, coverage), before),
         (
@@ -436,7 +447,7 @@ async def roundtrip(
             partial(
                 engine.upsert,
                 slot,
-                ordered(response, context.settings.key_order),
+                response,
                 context.settings.batch_rows,
             ),
             None,
@@ -461,7 +472,12 @@ async def roundtrip(
             committed = answer.committed if isinstance(answer, EngineError) else tuple(response)
         if phase.outcome != "ok":
             break
-    return Roundtrip(phases, committed)
+        if not sequential and not isinstance(answer, EngineError):
+            if name in {"coverage", "coverage_after"}:
+                coverage_reads.append(answer)
+            elif name == "itineraries":
+                itinerary_reads.append(answer)
+    return Roundtrip(phases, committed, coverage_reads, itinerary_reads)
 
 
 def _now(repeat: NonNegativeInt) -> AwareDatetime:
@@ -682,9 +698,20 @@ async def run_upsert_round(
     )
     finished = time.perf_counter()
     check = await verify_round(
-        engine, context.model, upsert_round.original, outcomes, upsert_round.requests
+        engine,
+        context.model,
+        upsert_round.original,
+        outcomes,
+        upsert_round.requests,
+        context.settings.batch_rows,
     )
-    wrong = check.wrong_values + check.wrong_groups
+    wrong = (
+        check.wrong_values
+        + check.wrong_groups
+        + check.wrong_count
+        + check.wrong_order
+        + check.wrong_overlapping_reads
+    )
     labels: dict[str, object] = {
         "workload": "concurrent_upserts",
         "scenario": Scenario.UPDATE,
@@ -708,6 +735,13 @@ async def run_upsert_round(
     for workload, keys, wrong_keys in (
         ("concurrent_upserts", len(upsert_round.original), check.wrong_values),
         ("concurrent_upserts_reads", check.groups, check.wrong_groups),
+        ("concurrent_upserts_count", len(context.model.route_plans), check.wrong_count),
+        ("concurrent_upserts_batch_order", 1, check.wrong_order),
+        (
+            "concurrent_upserts_overlapping_reads",
+            check.overlapping_reads,
+            check.wrong_overlapping_reads,
+        ),
     ):
         write_check(
             context,
@@ -725,6 +759,8 @@ async def restore(context: Context, engine: Engine, upsert_round: UpsertRound) -
     await engine.upsert(0, upsert_round.canonical, context.settings.batch_rows)
     canonical = {key_of(route_plan): route_plan for route_plan in upsert_round.canonical}
     wrong_restored = await wrong_rows(engine, canonical)
+    expected_count = len(context.model.route_plans)
+    wrong_count = abs(await engine.count() - expected_count)
     write_check(
         context,
         engine,
@@ -734,8 +770,20 @@ async def restore(context: Context, engine: Engine, upsert_round: UpsertRound) -
         wrong_restored,
         overlap=upsert_round.overlap,
     )
-    if wrong_restored:
-        msg = f"{engine.name} holds {wrong_restored} wrong rows after restoring the route plans"
+    write_check(
+        context,
+        engine,
+        "concurrent_upserts_restore_count",
+        upsert_round.repeat,
+        expected_count,
+        wrong_count,
+        overlap=upsert_round.overlap,
+    )
+    if wrong_restored or wrong_count:
+        msg = (
+            f"{engine.name} holds {wrong_restored} wrong reconciled rows and has"
+            f" a row-count difference of {wrong_count} after reconciliation"
+        )
         raise StateError(msg)
 
 
@@ -743,6 +791,10 @@ class RoundCheck(NamedTuple):
     wrong_values: NonNegativeInt
     groups: NonNegativeInt
     wrong_groups: NonNegativeInt
+    wrong_count: NonNegativeInt
+    wrong_order: NonNegativeInt
+    overlapping_reads: NonNegativeInt
+    wrong_overlapping_reads: NonNegativeInt
 
 
 async def verify_round(
@@ -751,6 +803,7 @@ async def verify_round(
     original: Mapping[Key, RoutePlan],
     outcomes: Sequence[Roundtrip],
     requests: tuple[CoverageRequest, ItinerariesRequest],
+    batch_rows: PositiveInt,
 ) -> RoundCheck:
     allowed = {key: [route_plan] for key, route_plan in original.items()} | committed_route_plans(
         outcomes
@@ -758,11 +811,118 @@ async def verify_round(
     final = final_route_plans(allowed, await engine.stored_rows(original))
     observed = Model(model.route_plans | final)
     expected = (observed.coverage(requests[0]), observed.stored_itineraries(requests[1]))
+    wrong_values = len(original) - len(final)
+    reads, wrong_overlapping_reads = check_overlapping_reads(model, original, outcomes, requests)
     return RoundCheck(
-        wrong_values=len(original) - len(final),
+        wrong_values=wrong_values,
         groups=len(expected[0]) + len(expected[1]),
         wrong_groups=await wrong_reads(engine, *requests, expected),
+        wrong_count=abs(await engine.count() - len(model.route_plans)),
+        wrong_order=int(wrong_values == 0 and not admits_batch_order(final, outcomes, batch_rows)),
+        overlapping_reads=reads,
+        wrong_overlapping_reads=wrong_overlapping_reads,
     )
+
+
+def admits_batch_order(
+    final: Mapping[Key, RoutePlan], outcomes: Sequence[Roundtrip], batch_rows: PositiveInt
+) -> bool:
+    order: TopologicalSorter[tuple[int, int]] = TopologicalSorter()
+    writers: dict[Key, list[tuple[int, int]]] = {}
+    winners: dict[Key, tuple[int, int]] = {}
+    for slot, outcome in enumerate(outcomes):
+        for index, rows in enumerate(batched(outcome.committed, batch_rows, strict=False)):
+            batch = (slot, index)
+            order.add(batch)
+            if index:
+                order.add(batch, (slot, index - 1))
+            for row in rows:
+                key = key_of(row)
+                writers.setdefault(key, []).append(batch)
+                if final[key] == row:
+                    winners[key] = batch
+    for key, winner in winners.items():
+        order.add(winner, *(batch for batch in writers[key] if batch != winner))
+    try:
+        order.prepare()
+    except CycleError:
+        return False
+    return True
+
+
+def check_overlapping_reads(
+    model: Model,
+    original: Mapping[Key, RoutePlan],
+    outcomes: Sequence[Roundtrip],
+    requests: tuple[CoverageRequest, ItinerariesRequest],
+) -> tuple[int, int]:
+    fixed = Model({key: row for key, row in model.route_plans.items() if key not in original})
+    variants = [
+        Model(dict(original)),
+        *(Model({key_of(row): row for row in outcome.committed}) for outcome in outcomes),
+    ]
+    fixed_coverage = fixed.coverage(requests[0])
+    fixed_itineraries = {
+        group: set(rows) for group, rows in fixed.stored_itineraries(requests[1]).items()
+    }
+    possible_itineraries = {group: rows.copy() for group, rows in fixed_itineraries.items()}
+    possible_coverage = {
+        group: {row.day: row for row in rows} for group, rows in fixed_coverage.items()
+    }
+    for variant in variants:
+        for group, rows in variant.stored_itineraries(requests[1]).items():
+            possible_itineraries[group].update(rows)
+        for group, rows in variant.coverage(requests[0]).items():
+            for row in rows:
+                prior = possible_coverage[group].get(row.day, row._replace(route_plans=0))
+                possible_coverage[group][row.day] = DayCoverage(
+                    row.day,
+                    min(prior.min_base_price, row.min_base_price),
+                    prior.route_plans + row.route_plans,
+                )
+    coverage = [read for outcome in outcomes for read in outcome.coverage_reads]
+    itineraries = [read for outcome in outcomes for read in outcome.itinerary_reads]
+    wrong = sum(
+        not plausible_coverage(read, fixed_coverage, possible_coverage) for read in coverage
+    ) + sum(
+        read.keys() != fixed_itineraries.keys()
+        or any(
+            len({row[: len(KEY_FIELDS)] for row in rows}) != len(rows)
+            or not fixed_itineraries[group] <= set(rows) <= possible_itineraries[group]
+            for group, rows in read.items()
+        )
+        for read in itineraries
+    )
+    return len(coverage) + len(itineraries), wrong
+
+
+def plausible_coverage(
+    actual: Coverage,
+    fixed: Coverage,
+    possible: Mapping[tuple[StopCode, Direction], Mapping[NaiveDatetime, DayCoverage]],
+) -> bool:
+    if actual.keys() != fixed.keys():
+        return False
+    for group, rows in actual.items():
+        by_day = {row.day: row for row in rows}
+        if len(by_day) != len(rows) or not by_day.keys() <= possible[group].keys():
+            return False
+        for row in fixed[group]:
+            observed = by_day.get(row.day)
+            if (
+                observed is None
+                or observed.route_plans < row.route_plans
+                or observed.min_base_price > row.min_base_price
+            ):
+                return False
+        for row in rows:
+            bound = possible[group][row.day]
+            if (
+                not 0 < row.route_plans <= bound.route_plans
+                or row.min_base_price < bound.min_base_price
+            ):
+                return False
+    return True
 
 
 def final_route_plans(
