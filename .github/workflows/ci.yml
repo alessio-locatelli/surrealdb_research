@@ -59,10 +59,11 @@ jobs:
       fail-fast: false
       matrix:
         surrealdb:
-          - { service: surrealdb-4.0, url: "ws://127.0.0.1:18402/rpc" }
-          - { service: surrealdb-4.1, url: "ws://127.0.0.1:18410/rpc" }
+          - { service: surrealdb-4.0, port: 18402 }
+          - { service: surrealdb-4.1, port: 18410 }
     env:
-      URL: ${{ matrix.surrealdb.url }}
+      URL: ws://127.0.0.1:${{ matrix.surrealdb.port }}/rpc
+      PORT: ${{ matrix.surrealdb.port }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,3 +76,4 @@ jobs:
       - run: uv run reproductions/bitmap_and.py "$URL" --repeats 1 --others 32 33 115 --plans
       - run: uv run reproductions/sdk_decode.py "$URL" --rows 2000 --repeats 2
       - run: uv run reproductions/text_error_frame.py "$URL"
+      - run: uv run reproductions/bulk_upsert.py --port "$PORT" --rows 250 --repeats 1
