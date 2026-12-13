@@ -1,7 +1,9 @@
 import argparse
 import asyncio
+import json
 import re
 from collections import Counter
+from pathlib import Path
 
 from surrealdb.types import Value
 
@@ -14,7 +16,9 @@ from surrealdb_research.queries import DIRECTIONS, coverage_request, itineraries
 OPERATORS = re.compile(r"\b(\w*Scan\w*|Bitmap\w+|IndexLookup)\b")
 
 
-async def explain(url: str, scale: Scale, count: int, indexes: IndexSet) -> None:
+async def explain(
+    url: str, scale: Scale, count: int, indexes: IndexSet, output: Path | None
+) -> None:
     universe = make_universe(20261201)
     hubs = universe.hubs(count)
     coverage = coverage_request(hubs, universe.remote, REFERENCE_TIME)
@@ -29,6 +33,7 @@ async def explain(url: str, scale: Scale, count: int, indexes: IndexSet) -> None
         "horizon": itineraries.horizon,
     }
     engine = SurrealEngine(url, url)
+    records = []
     await engine.open(1)
     try:
         await engine.reset()
@@ -43,12 +48,30 @@ async def explain(url: str, scale: Scale, count: int, indexes: IndexSet) -> None
                     variables = {**common, "hub_0": hub, "remote_0": list(coverage.remote[hub])}
                     answer = await engine._query(0, f"EXPLAIN {statement};", variables)
                     plans[", ".join(sorted(set(OPERATORS.findall(str(answer.value)))))] += 1
+                    if output is not None:
+                        records.append(
+                            {
+                                "endpoint": endpoint(url),
+                                "version": version,
+                                "scale": scale,
+                                "indexes": indexes,
+                                "kind": label,
+                                "direction": direction,
+                                "statement": statement,
+                                "variables": variables,
+                                "plan": answer.value,
+                            }
+                        )
                 found = "; ".join(
                     f"{operators} ({stops} stops)" for operators, stops in plans.items()
                 )
                 print(f"{endpoint(url)} {version} {label} {direction.value}: {found}")
     finally:
         await engine.close()
+    if output is not None:
+        with output.open("a", encoding="utf-8") as stream:
+            for record in records:
+                stream.write(json.dumps(record, default=str) + "\n")
 
 
 async def main() -> None:
@@ -57,6 +80,7 @@ async def main() -> None:
     parser.add_argument("--scale", type=Scale, choices=list(Scale), default=Scale.SMALL)
     parser.add_argument("--hubs", type=POSITIVE, default=12, help="explain the N busiest stops")
     parser.add_argument("--indexes", type=IndexSet, choices=list(IndexSet), default=IndexSet.FULL)
+    parser.add_argument("--output", type=Path, help="append full plans and parameters as JSONL")
     parser.add_argument(
         "--allow-remote",
         action="store_true",
@@ -68,7 +92,7 @@ async def main() -> None:
         hosts = ", ".join(endpoint(url) for url in remote)
         parser.error(f"{hosts} not on this machine; pass --allow-remote to use them")
     for url in arguments.url:
-        await explain(url, arguments.scale, arguments.hubs, arguments.indexes)
+        await explain(url, arguments.scale, arguments.hubs, arguments.indexes, arguments.output)
 
 
 if __name__ == "__main__":
