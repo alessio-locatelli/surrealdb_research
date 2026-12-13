@@ -1,9 +1,20 @@
 import io
 import json
+import random
+from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
-from surrealdb_research.dataset import REFERENCE_TIME, Scale, key_of, snapshot
+from surrealdb_research.dataset import (
+    REFERENCE_TIME,
+    RoutePlanFactory,
+    Scale,
+    Scenario,
+    key_of,
+    overlapping_responses,
+    snapshot,
+)
 from surrealdb_research.engines.base import (
     EngineError,
     IndexSet,
@@ -11,24 +22,36 @@ from surrealdb_research.engines.base import (
     Timed,
     TransactionConflictError,
 )
-from surrealdb_research.queries import Direction
+from surrealdb_research.queries import (
+    DayCoverage,
+    Direction,
+    Model,
+    coverage_request,
+    itineraries_request,
+)
 from surrealdb_research.results import Recorder
 from surrealdb_research.workloads import (
     Context,
+    Dataset,
     KeyOrder,
     Phase,
+    Roundtrip,
     Settings,
     StateError,
     SteadyDay,
     UpsertRound,
+    admits_batch_order,
     aggregate,
+    check_overlapping_reads,
     checked,
     describe_difference,
     final_route_plans,
     make_dataset,
     ordered,
+    plausible_coverage,
     prepare,
     require_consistent,
+    require_roundtrip_capacity,
     restore,
     roundtrip,
     run_steady_day,
@@ -70,9 +93,10 @@ async def test_failed_upserts_end_the_roundtrip(universe, error, outcome, attemp
     response = list(snapshot(universe, 3).values())
     error.committed = tuple(response[:1])
 
-    phases, committed = await roundtrip(
+    completed_search = await roundtrip(
         context, RejectingEngine(error), 0, universe.hubs(1), response, REFERENCE_TIME, None
     )
+    phases, committed = completed_search.phases, completed_search.committed
 
     assert [phase.name for phase in phases] == ["coverage", "upsert"]
     assert (phases[1].outcome, phases[1].attempts, phases[1].check) == (
@@ -114,6 +138,111 @@ def test_final_state_accepts_one_committed_write_or_untouched_original_per_key(u
     )
 
     assert final == {key_of(first): first, key_of(second): repriced}
+
+
+def test_final_batch_order_rejects_mixed_winners_of_atomic_batches(universe):
+    first, second = snapshot(universe, 2).values()
+    other_first = first._replace(capacity=first.capacity + 1)
+    other_second = second._replace(capacity=second.capacity + 1)
+    outcomes = [
+        Roundtrip([], (first, second), [], []),
+        Roundtrip([], (other_first, other_second), [], []),
+    ]
+    mixed = {key_of(first): first, key_of(second): other_second}
+
+    assert not admits_batch_order(mixed, outcomes, 2)
+    assert admits_batch_order(mixed, outcomes, 1)
+    assert admits_batch_order({key_of(first): first, key_of(second): second}, outcomes, 2)
+
+
+def test_shuffled_writers_keep_the_payload_but_visit_shared_keys_in_different_orders(universe):
+    rows = list(snapshot(universe, 20).values())
+    given = overlapping_responses(
+        RoutePlanFactory(universe, "test"), rows, 2, 10, 1.0, REFERENCE_TIME
+    )
+    shuffled = overlapping_responses(
+        RoutePlanFactory(universe, "test"),
+        rows,
+        2,
+        10,
+        1.0,
+        REFERENCE_TIME,
+        ordering=random.Random(1),
+    )
+
+    assert [set(response) for response in shuffled] == [set(response) for response in given]
+    assert [key_of(row) for row in shuffled[0]] != [key_of(row) for row in shuffled[1]]
+
+
+def test_overlapping_reads_require_unmodified_rows_and_reject_duplicate_keys(universe):
+    model = Model(snapshot(universe, 600))
+    hubs = universe.hubs(3)
+    requests = (
+        coverage_request(hubs, universe.remote, REFERENCE_TIME),
+        itineraries_request(hubs, REFERENCE_TIME),
+    )
+    coverage = model.coverage(requests[0])
+    itineraries = model.stored_itineraries(requests[1])
+    group = next(group for group, members in itineraries.items() if members)
+    members = itineraries[group]
+    answers = Roundtrip(
+        [],
+        (),
+        [coverage],
+        [
+            itineraries,
+            itineraries | {group: members[1:]},
+            itineraries | {group: (*members, members[0])},
+        ],
+    )
+
+    assert check_overlapping_reads(model, {}, [answers], requests) == (4, 2)
+
+
+def test_coverage_rejects_missing_extra_duplicate_and_impossible_groups():
+    group = ("AAA", Direction.DEPARTING)
+    day = REFERENCE_TIME.replace(tzinfo=None)
+    known = DayCoverage(day, 20.0, 4)
+    possible = {group: {day: DayCoverage(day, 10.0, 6)}}
+
+    for wrong in (
+        {},
+        {group: ()},
+        {group: (known, known)},
+        {group: (known._replace(route_plans=7),)},
+    ):
+        assert not plausible_coverage(wrong, {group: (known,)}, possible)
+
+
+def test_preflight_excludes_inserted_rows_that_expire_before_updates(universe, monkeypatch):
+    settings = Settings(1, Scale.TINY, IndexSet.KEY, "index", 1, 2, 2, 2, 0, KeyOrder.SORTED)
+    monkeypatch.setattr("surrealdb_research.workloads.SEARCH_INTERVAL", timedelta(days=31))
+    dataset = Dataset(universe, snapshot(universe, 20))
+
+    with pytest.raises(ValueError, match="2 existing route plans are needed, but only 0"):
+        require_roundtrip_capacity(dataset, settings, [Scenario.INSERT, Scenario.UPDATE])
+
+
+def test_preflight_accepts_eligible_inserts_for_a_later_update(universe):
+    settings = Settings(1, Scale.TINY, IndexSet.KEY, "index", 1, 2, 2, 1, 0, KeyOrder.SORTED)
+    dataset = Dataset(universe, {})
+
+    require_roundtrip_capacity(dataset, settings, [Scenario.INSERT])
+    require_roundtrip_capacity(dataset, settings, [Scenario.INSERT, Scenario.UPDATE])
+
+
+async def test_server_time_is_unavailable_when_counters_go_backwards():
+    class ResettingEngine:
+        samples = iter((10.0, 5.0))
+
+        async def server_clock_ms(self, slot):
+            return next(self.samples)
+
+    phase, _ = await timed_phase(
+        ResettingEngine(), 0, "read", AsyncMock(return_value=Timed(1, None, 1))
+    )
+
+    assert phase.server_ms is None
 
 
 @pytest.mark.parametrize(
@@ -229,11 +358,11 @@ class ForgetfulEngine(MiscountingEngine):
 async def test_a_wrong_restore_aborts_the_run(universe):
     settings = Settings(1, Scale.TINY, IndexSet.KEY, "index", 1, 1, 1, 1, 0, KeyOrder.SORTED)
     stream = io.StringIO()
-    context = Context(settings, universe, None, None, (), Recorder(stream, "test"), None)
-    canonical = list(snapshot(universe, 3).values())
-    upsert_round = UpsertRound([], {}, canonical, (None, None), 0.5, 1, warmup=False)
+    original = snapshot(universe, 3)
+    context = Context(settings, universe, Model(original), None, (), Recorder(stream, "test"), None)
+    upsert_round = UpsertRound([], {}, list(original.values()), (None, None), 0.5, 1, warmup=False)
 
-    with pytest.raises(StateError, match="3 wrong rows after restoring"):
+    with pytest.raises(StateError, match=r"3 wrong reconciled rows.*row-count difference of 3"):
         await restore(context, ForgetfulEngine(None), upsert_round)
 
     assert '"workload": "concurrent_upserts_restore"' in stream.getvalue()
