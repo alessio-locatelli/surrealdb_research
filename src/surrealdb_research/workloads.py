@@ -106,14 +106,39 @@ def require_roundtrip_capacity(
 ) -> None:
     hubs = frozenset(dataset.universe.hubs(settings.hubs))
     searches = settings.warmup + settings.repeats
-    inserted = 0
+    needed = max(
+        (updates_needed(scenario, settings.response_rows) for scenario in scenarios), default=0
+    )
+    if needed == 0:
+        return
+    last = _now(len(scenarios) * searches - 1)
+    guaranteed = sum(
+        last <= row.depart_utc <= REFERENCE_TIME + HORIZON
+        and (row.origin in hubs or row.destination in hubs)
+        for row in dataset.route_plans.values()
+    )
+    if guaranteed >= needed:
+        return
+    factory = RoutePlanFactory(dataset.universe, "searches")
+    stored = dict(dataset.route_plans)
     for position, scenario in enumerate(scenarios):
-        updates = updates_needed(scenario, settings.response_rows)
-        shrinking = inserted == 0 and updates == settings.response_rows
-        search = position * searches + (searches - 1 if shrinking else 0)
-        stored = touching(dataset.route_plans.values(), hubs, _now(search))
-        require_candidates(updates, len(stored) + inserted, "existing")
-        inserted += (settings.response_rows - updates) * searches
+        for repeat in range(searches):
+            response = roundtrip_response(
+                factory, stored, hubs, scenario, settings, _now(position * searches + repeat)
+            )
+            stored.update((key_of(row), row) for row in response)
+
+
+def roundtrip_response(
+    factory: RoutePlanFactory,
+    stored: dict[Key, RoutePlan],
+    hubs: frozenset[StopCode],
+    scenario: Scenario,
+    settings: Settings,
+    now: AwareDatetime,
+) -> list[RoutePlan]:
+    candidates = [] if scenario is Scenario.INSERT else touching(stored.values(), hubs, now)
+    return search_response(factory, stored, candidates, hubs, scenario, settings.response_rows, now)
 
 
 def require_upsert_capacity(
@@ -471,13 +496,12 @@ async def run_scenario(
     hubs = frozenset(context.hubs)
     for repeat in range(settings.warmup + settings.repeats):
         now = _now(first + repeat)
-        response = search_response(
+        response = roundtrip_response(
             context.factory,
             model.route_plans,
-            touching(model.route_plans.values(), hubs, now),
             hubs,
             scenario,
-            settings.response_rows,
+            settings,
             now,
         )
         coverage = coverage_request(context.hubs, context.universe.remote, now)
